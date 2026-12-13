@@ -1,0 +1,510 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "User account record with manual approval status and role",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "blocked"] },
+        "role": { "type": "string", "enum": ["user", "moderator", "admin"] },
+        "emailVerified": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 1000 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "maxLists": { "type": "number" },
+        "maxProfiles": { "type": "number" },
+        "forceLogoutAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "status", "role", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Authoritative admin membership document",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "addedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Sub-profile inside a user account with optional parental PIN",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 60 },
+        "isKids": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "pinSalt": { "type": "string", "maxLength": 64 },
+        "blockedCategories": { "type": "array" },
+        "hideAdult": { "type": "boolean" },
+        "adultKeywords": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "name", "isKids", "hideAdult", "createdAt", "updatedAt"]
+    },
+    "UserSource": {
+      "title": "UserSource",
+      "description": "User playlist source (M3U, Xtream, Manual, Demo), optionally encrypted client-side",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["m3u_url", "m3u_text", "xtream", "manual", "demo"] },
+        "isEncrypted": { "type": "boolean" },
+        "encryptedPayload": { "type": "string", "maxLength": 200000 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "xtreamServer": { "type": "string", "maxLength": 500 },
+        "xtreamUser": { "type": "string", "maxLength": 120 },
+        "xtreamPass": { "type": "string", "maxLength": 256 },
+        "refreshIntervalHours": { "type": "number" },
+        "lastRefreshedAt": { "type": "number" },
+        "liveCount": { "type": "number" },
+        "movieCount": { "type": "number" },
+        "seriesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "name", "type", "isEncrypted", "createdAt", "updatedAt"]
+    },
+    "UserFavorite": {
+      "title": "UserFavorite",
+      "description": "Favorite channel, movie or series per profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "maxLength": 64 },
+        "mediaType": { "type": "string", "enum": ["live", "movie", "series"] },
+        "itemId": { "type": "string", "maxLength": 256 },
+        "title": { "type": "string", "maxLength": 200 },
+        "logo": { "type": "string", "maxLength": 2000 },
+        "group": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "profileId", "mediaType", "itemId", "title", "order", "createdAt"]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Playback progress and watch history entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "maxLength": 64 },
+        "mediaType": { "type": "string", "enum": ["live", "movie", "series"] },
+        "itemId": { "type": "string", "maxLength": 256 },
+        "seriesId": { "type": "string", "maxLength": 256 },
+        "episodeId": { "type": "string", "maxLength": 256 },
+        "title": { "type": "string", "maxLength": 200 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "poster": { "type": "string", "maxLength": 2000 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "position": { "type": "number" },
+        "duration": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "seasonNumber": { "type": "number" },
+        "episodeNumber": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "uid", "profileId", "mediaType", "itemId", "title", "position", "duration", "completed", "updatedAt"]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "Saved movie or series in user watchlist with status and progress tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "maxLength": 64 },
+        "mediaType": { "type": "string", "enum": ["movie", "series"] },
+        "itemId": { "type": "string", "maxLength": 256 },
+        "title": { "type": "string", "maxLength": 200 },
+        "poster": { "type": "string", "maxLength": 2000 },
+        "group": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "year": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["plan_to_watch", "watching", "completed"] },
+        "position": { "type": "number" },
+        "duration": { "type": "number" },
+        "seasonNumber": { "type": "number" },
+        "episodeNumber": { "type": "number" },
+        "episodeId": { "type": "string", "maxLength": 256 },
+        "episodeTitle": { "type": "string", "maxLength": 200 },
+        "addedAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "uid", "profileId", "mediaType", "itemId", "title", "status", "position", "duration", "addedAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "User UI and playback preferences",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "theme": { "type": "string", "enum": ["dark", "light", "auto"] },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "uiScale": { "type": "string", "enum": ["normal", "large"] },
+        "resumeLastChannel": { "type": "boolean" },
+        "lastChannelId": { "type": "string", "maxLength": 256 },
+        "proxyMode": { "type": "string", "enum": ["auto", "always", "never"] },
+        "epgOffsetHours": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "theme", "accentColor", "uiScale", "resumeLastChannel", "proxyMode", "updatedAt"]
+    },
+    "AppConfigSection": {
+      "title": "AppConfigSection",
+      "description": "Admin-managed application configuration section",
+      "type": "object",
+      "properties": {
+        "section": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["section", "updatedAt"]
+    },
+    "CmsPage": {
+      "title": "CmsPage",
+      "description": "Admin-managed static/CMS page",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "markdownContent": { "type": "string", "maxLength": 100000 },
+        "published": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "title", "markdownContent", "published", "updatedAt"]
+    },
+    "DefaultChannel": {
+      "title": "DefaultChannel",
+      "description": "Optional admin-provided default channel available to approved users",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "number": { "type": "number" },
+        "logo": { "type": "string", "maxLength": 2000 },
+        "group": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "hasCatchup": { "type": "boolean" },
+        "epgId": { "type": "string", "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "url", "group", "enabled", "order", "updatedAt"]
+    },
+    "DefaultCategory": {
+      "title": "DefaultCategory",
+      "description": "Admin-managed default category metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "order": { "type": "number" },
+        "hidden": { "type": "boolean" },
+        "isAdult": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "order", "hidden", "isAdult", "updatedAt"]
+    },
+    "DefaultEpgSource": {
+      "title": "DefaultEpgSource",
+      "description": "Admin-managed XMLTV EPG source",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "refreshHours": { "type": "number" },
+        "offsetHours": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "url", "enabled", "updatedAt"]
+    },
+    "DefaultMovie": {
+      "title": "DefaultMovie",
+      "description": "Admin-managed movie, cartoon or VOD item available to approved users",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "poster": { "type": "string", "maxLength": 2000 },
+        "group": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "year": { "type": "string", "maxLength": 20 },
+        "rating": { "type": "string", "maxLength": 20 },
+        "duration": { "type": "string", "maxLength": 40 },
+        "genre": { "type": "string", "maxLength": 200 },
+        "plot": { "type": "string", "maxLength": 4000 },
+        "cast": { "type": "string", "maxLength": 1000 },
+        "director": { "type": "string", "maxLength": 300 },
+        "trailerUrl": { "type": "string", "maxLength": 500 },
+        "enabled": { "type": "boolean" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "group", "url", "enabled", "order", "updatedAt"]
+    },
+    "DefaultSeries": {
+      "title": "DefaultSeries",
+      "description": "Admin-managed series or animated series with seasons and episodes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "poster": { "type": "string", "maxLength": 2000 },
+        "group": { "type": "string", "maxLength": 120 },
+        "year": { "type": "string", "maxLength": 20 },
+        "rating": { "type": "string", "maxLength": 20 },
+        "genre": { "type": "string", "maxLength": 200 },
+        "plot": { "type": "string", "maxLength": 4000 },
+        "cast": { "type": "string", "maxLength": 1000 },
+        "trailerUrl": { "type": "string", "maxLength": 500 },
+        "episodes": { "type": "array" },
+        "enabled": { "type": "boolean" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "group", "episodes", "enabled", "order", "updatedAt"]
+    },
+    "ConfigVersion": {
+      "title": "ConfigVersion",
+      "description": "Immutable version snapshot for config rollback",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "section": { "type": "string", "maxLength": 64 },
+        "changedBy": { "type": "string", "maxLength": 128 },
+        "changedByEmail": { "type": "string", "maxLength": 254 },
+        "summary": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "section", "changedBy", "summary", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable admin audit log entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 120 },
+        "target": { "type": "string", "maxLength": 200 },
+        "oldValue": { "type": "string", "maxLength": 4000 },
+        "newValue": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "action", "target", "createdAt"]
+    },
+    "ClientErrorEntry": {
+      "title": "ClientErrorEntry",
+      "description": "Client error report for admin monitoring",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["playback", "network", "parser", "auth"] },
+        "message": { "type": "string", "maxLength": 500 },
+        "context": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "category", "message", "createdAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "User-submitted payment confirmation awaiting manual admin activation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "methodId": { "type": "string", "maxLength": 128 },
+        "methodName": { "type": "string", "maxLength": 120 },
+        "methodType": { "type": "string", "enum": ["stripe", "paypal", "revolut", "bank", "crypto", "custom"] },
+        "planName": { "type": "string", "maxLength": 120 },
+        "amountLabel": { "type": "string", "maxLength": 60 },
+        "reference": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "methodId", "methodName", "methodType", "status", "createdAt", "updatedAt"]
+    },
+    "TvAddon": {
+      "title": "TvAddon",
+      "description": "Admin-published Addon TV, Samsung Smart TV (.wgt) or Android / Android TV (.apk) package",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "enum": ["wgt", "apk", "addon", "other"] },
+        "category": { "type": "string", "enum": ["Smart TV", "Android TV", "Addon Player", "EPG / Utilitare", "Altele"] },
+        "version": { "type": "string", "maxLength": 40 },
+        "platform": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "installSteps": { "type": "string", "maxLength": 6000 },
+        "changelog": { "type": "string", "maxLength": 3000 },
+        "downloadUrl": { "type": "string", "maxLength": 2000 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "originalFileName": { "type": "string", "maxLength": 255 },
+        "fileSize": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "iconUrl": { "type": "string", "maxLength": 2000 },
+        "featured": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "order": { "type": "number" },
+        "downloadCount": { "type": "number" },
+        "lastDownloadedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "type", "category", "version", "platform", "description", "downloadUrl", "featured", "enabled", "order", "createdAt", "updatedAt"]
+    },
+    "MediaReview": {
+      "title": "MediaReview",
+      "description": "User star rating (1-5) and optional review text for a movie or series",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mediaKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mediaType": { "type": "string", "enum": ["movie", "series"] },
+        "itemId": { "type": "string", "maxLength": 256 },
+        "itemTitle": { "type": "string", "maxLength": 200 },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "mediaKey", "mediaType", "itemId", "itemTitle", "uid", "authorName", "rating", "createdAt", "updatedAt"]
+    },
+    "PushNotification": {
+      "title": "PushNotification",
+      "description": "Admin-broadcasted push notification stored for live delivery and user notification inbox",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "enum": ["noutati", "filme", "seriale", "sport", "sistem"] },
+        "url": { "type": "string", "maxLength": 500 },
+        "published": { "type": "boolean" },
+        "sentBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sentByName": { "type": "string", "maxLength": 80 },
+        "deliveredCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "category", "published", "sentBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User accounts and manual approval state"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Authoritative admin UID directory"
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User sub-profiles and parental controls"
+    },
+    "/users/{userId}/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/UserSource" },
+      "description": "User IPTV playlist sources"
+    },
+    "/users/{userId}/favorites/{favId}": {
+      "schema": { "$ref": "#/entities/UserFavorite" },
+      "description": "User favorites per profile"
+    },
+    "/users/{userId}/watchProgress/{itemKey}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "User playback progress and watch history"
+    },
+    "/users/{userId}/watchlist/{itemKey}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "User watchlist for movies and series with progress tracking"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "User UI and player preferences"
+    },
+    "/config/{sectionId}": {
+      "schema": { "$ref": "#/entities/AppConfigSection" },
+      "description": "Public/app-wide configuration sections managed by admins"
+    },
+    "/configPages/{slug}": {
+      "schema": { "$ref": "#/entities/CmsPage" },
+      "description": "CMS pages (terms, privacy, about, contact, custom pages)"
+    },
+    "/defaultChannels/{channelId}": {
+      "schema": { "$ref": "#/entities/DefaultChannel" },
+      "description": "Default channels managed by admin"
+    },
+    "/defaultCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/DefaultCategory" },
+      "description": "Default categories managed by admin"
+    },
+    "/defaultEpgSources/{epgId}": {
+      "schema": { "$ref": "#/entities/DefaultEpgSource" },
+      "description": "Default XMLTV EPG sources managed by admin"
+    },
+    "/defaultMovies/{movieId}": {
+      "schema": { "$ref": "#/entities/DefaultMovie" },
+      "description": "Default movies and cartoons managed by admin"
+    },
+    "/defaultSeries/{seriesId}": {
+      "schema": { "$ref": "#/entities/DefaultSeries" },
+      "description": "Default series and animated series managed by admin"
+    },
+    "/configVersions/{versionId}": {
+      "schema": { "$ref": "#/entities/ConfigVersion" },
+      "description": "Version snapshots of admin configuration"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable admin audit log"
+    },
+    "/clientErrors/{errorId}": {
+      "schema": { "$ref": "#/entities/ClientErrorEntry" },
+      "description": "Client playback/network error logs"
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "User payment confirmations for manual admin activation"
+    },
+    "/tvAddons/{addonId}": {
+      "schema": { "$ref": "#/entities/TvAddon" },
+      "description": "Admin-managed Addon TV downloads (.wgt, .apk, addons)"
+    },
+    "/mediaReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/MediaReview" },
+      "description": "User ratings (1-5 stars) and reviews for movies and series"
+    },
+    "/pushNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/PushNotification" },
+      "description": "Admin push notification announcements delivered live and stored in inbox"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "SilTV",
+  "description": "Player web IPTV pentru Live TV, Filme, Seriale, EPG și catch-up. SilTV este doar un player și nu include conținut.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

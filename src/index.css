@@ -1,0 +1,327 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-app: #f4f6fa;
+  --bg-panel: #ffffff;
+  --bg-card: #eef2f7;
+  --border-subtle: #d6dde8;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --accent: #38bdf8;
+  --radius-base: 12px;
+  --font-scale: 1;
+}
+
+/* Default Cinema Dark Theme */
+.dark,
+html[data-theme="default"].dark {
+  --bg-app: #090c12;
+  --bg-panel: #0d111a;
+  --bg-card: #111622;
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --accent: #38bdf8;
+}
+
+/* Seasonal Winter Mode Theme */
+html[data-theme="winter"] {
+  --bg-app: #07101c;
+  --bg-panel: #0b1626;
+  --bg-card: #102036;
+  --border-subtle: rgba(148, 210, 255, 0.14);
+  --text-primary: #f1f5f9;
+  --text-secondary: #9bb4d0;
+  --accent: #38bdf8;
+}
+
+html {
+  font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: calc(16px * var(--font-scale, 1));
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  -webkit-tap-highlight-color: transparent;
+  overflow-anchor: none;
+}
+
+html.ui-large {
+  --font-scale: 1.18;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+  transition: background-color 260ms ease;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* D-pad & Keyboard Accessibility Focus Ring */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+/* --- GPU-Optimized Seasonal Winter Snow Layer --- */
+.siltv-winter-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 80;
+  overflow: hidden;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  contain: layout style paint;
+}
+
+.siltv-winter-aurora {
+  position: absolute;
+  top: -120px;
+  left: -10%;
+  right: -10%;
+  height: 320px;
+  background: radial-gradient(
+      ellipse 60% 55% at 25% 20%,
+      rgba(56, 189, 248, 0.16) 0%,
+      rgba(14, 165, 233, 0.06) 45%,
+      transparent 75%
+    ),
+    radial-gradient(
+      ellipse 55% 50% at 75% 15%,
+      rgba(125, 211, 252, 0.14) 0%,
+      rgba(99, 102, 241, 0.05) 45%,
+      transparent 75%
+    );
+  filter: blur(28px);
+  transform: translate3d(0, 0, 0);
+  will-change: opacity, transform;
+  animation: siltv-aurora-shift 14s ease-in-out infinite alternate;
+}
+
+.siltv-winter-garland {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 22px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-around;
+  padding: 0 12px;
+  border-top: 1px solid rgba(186, 230, 253, 0.16);
+}
+
+.siltv-garland-bulb {
+  width: 6px;
+  height: 9px;
+  border-radius: 9999px;
+  margin-top: 2px;
+  transform: translateZ(0);
+  will-change: opacity, transform;
+  animation: siltv-garland-twinkle var(--twinkle-dur, 3.2s) ease-in-out var(--twinkle-delay, 0s) infinite alternate;
+}
+
+.siltv-snowflake {
+  position: absolute;
+  top: -10vh;
+  left: var(--snow-x, 50%);
+  color: rgba(224, 242, 254, 0.92);
+  text-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
+  user-select: none;
+  line-height: 1;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  animation: siltv-snow-fall var(--snow-dur, 12s) linear var(--snow-delay, 0s) infinite;
+}
+
+.siltv-snowflake-dot {
+  display: inline-block;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.95) 0%, rgba(125, 211, 252, 0.35) 70%, transparent 100%);
+  box-shadow: 0 0 8px rgba(125, 211, 252, 0.5);
+}
+
+@keyframes siltv-snow-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--snow-opacity, 0.7);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 24px), 50vh, 0) rotate(180deg);
+    opacity: var(--snow-opacity, 0.7);
+  }
+  92% {
+    opacity: var(--snow-opacity, 0.6);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-drift, 24px) * -0.5), 112vh, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes siltv-garland-twinkle {
+  0% {
+    opacity: 0.35;
+    transform: translate3d(0, 0, 0) scale(0.92);
+  }
+  100% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(1.08);
+  }
+}
+
+@keyframes siltv-aurora-shift {
+  0% {
+    opacity: 0.65;
+    transform: translate3d(-1.5%, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(1.5%, 4px, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .siltv-snowflake,
+  .siltv-garland-bulb,
+  .siltv-winter-aurora {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* === SILTV PALETTES START === */
+/* Paleta 1: Regie on-air */
+html[data-theme="on-air"] {
+  --bg: #14110e;
+  --surface: #1d1915;
+  --surface2: #2a241e;
+  --border: #3a3229;
+  --text: #f3ebdf;
+  --muted: #a39686;
+  --accent: #e5484d;
+  --accent-ink: #14110e;
+  --gold: #e8a23a;
+  --live: #e5484d;
+  --warn: #e8a23a;
+  --warn-ink: #14110e;
+
+  --bg-app: var(--bg);
+  --bg-panel: var(--surface);
+  --bg-card: var(--surface2);
+  --border-subtle: var(--border);
+  --text-primary: var(--text);
+  --text-secondary: var(--muted);
+  font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+}
+
+/* Paleta 2: Sală de cinema */
+html[data-theme="cinema"] {
+  --bg: #1a1014;
+  --surface: #241820;
+  --surface2: #30212b;
+  --border: #432f3b;
+  --text: #f4ece4;
+  --muted: #b3a39c;
+  --accent: #d8a657;
+  --accent-ink: #1f1409;
+  --gold: #e0785a;
+  --live: #7ddc9a;
+  --warn: #b58ad6;
+  --warn-ink: #1a1014;
+
+  --bg-app: var(--bg);
+  --bg-panel: var(--surface);
+  --bg-card: var(--surface2);
+  --border-subtle: var(--border);
+  --text-primary: var(--text);
+  --text-secondary: var(--muted);
+  font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+}
+
+html[data-theme="cinema"] .border-white\/10,
+html[data-theme="on-air"] .border-white\/10 {
+  border-color: var(--border);
+}
+
+html[data-theme="cinema"] .bg-\[\#38BDF8\],
+html[data-theme="on-air"] .bg-\[\#38BDF8\],
+html[data-theme="cinema"] .bg-sky-400,
+html[data-theme="on-air"] .bg-sky-400 {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+html[data-theme="cinema"] .text-\[\#38BDF8\],
+html[data-theme="on-air"] .text-\[\#38BDF8\],
+html[data-theme="cinema"] .text-sky-300,
+html[data-theme="on-air"] .text-sky-300,
+html[data-theme="cinema"] .text-sky-400,
+html[data-theme="on-air"] .text-sky-400 {
+  color: var(--accent);
+}
+
+html[data-theme="cinema"] .border-\[\#38BDF8\],
+html[data-theme="on-air"] .border-\[\#38BDF8\] {
+  border-color: var(--accent);
+}
+
+html[data-theme="cinema"] .text-amber-400,
+html[data-theme="on-air"] .text-amber-400,
+html[data-theme="cinema"] .text-yellow-400,
+html[data-theme="on-air"] .text-yellow-400 {
+  color: var(--gold);
+}
+
+html[data-theme="cinema"] :focus-visible,
+html[data-theme="on-air"] :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* === SILTV PALETTES END === */

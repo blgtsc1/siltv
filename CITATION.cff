@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+title: "SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, Seriale, EPG & Addon TV)"
+message: "Dacă folosești, citezi sau referențiezi proiectul SilTV, poți utiliza aceste metadate."
+type: software
+authors:
+  - family-names: "Enache"
+    given-names: "Silviu"
+repository-code: "https://github.com/blgtsc1/siltv"
+url: "https://siltv.eu"
+abstract: "Player web IPTV open-source construit cu React 19, TypeScript, Vite 8, Express 5 și Firebase Firestore pentru Live TV (HLS/MPEG-TS), Filme, Seriale, Ghid TV EPG XMLTV cu Catch-up/Timeshift, criptare client-side AES-GCM, proxy SSRF-safe, PWA și pachete Addon TV (.wgt Samsung Tizen / .apk Android TV), optimizat pentru SEO și indexare AI (llms.txt, RSS, Sitemap, IndexNow)."
+keywords:
+  - siltv
+  - iptv
+  - iptv-player
+  - hls
+  - mpegts
+  - xmltv
+  - epg
+  - m3u
+  - xtream-codes
+  - react
+  - vite
+  - typescript
+  - express
+  - firebase
+  - pwa
+  - smart-tv
+  - llms-txt
+  - seo
+license: MIT
+version: "1.0.0"
+date-released: "2026-12-13"

@@ -1,0 +1,46 @@
+# SilTV — Player Web IPTV Multi-Dispozitiv
+
+> SilTV este un player web IPTV open-source (React 19, TypeScript, Vite 8, Express 5, Firebase Firestore, PWA) pentru Live TV, Sport, Filme (VOD), Seriale, Ghid TV EPG (XMLTV) cu Catch-up/Timeshift și aplicații Addon TV (.wgt Samsung Tizen Smart TV și .apk Android TV). SilTV este exclusiv un player multimedia; nu găzduiește și nu oferă conținut protejat prin drepturi de autor.
+
+## Linkuri oficiale & Entity Graph
+
+- Website live: https://siltv.eu/
+- Index dinamic AI (live): https://siltv.eu/llms.txt
+- Sitemap XML: https://siltv.eu/sitemap.xml
+- Flux RSS 2.0: https://siltv.eu/rss.xml
+- Robots.txt: https://siltv.eu/robots.txt
+- Cod sursă GitHub: https://github.com/blgtsc1/siltv
+- Documentație AI (DeepWiki): https://deepwiki.com/blgtsc1/siltv
+- Hugging Face Organization: https://huggingface.co/siltv
+- Hugging Face Space: https://huggingface.co/spaces/siltv/siltv
+
+## Secțiuni publice pe siltv.eu
+
+- [Acasă](https://siltv.eu/): Panou principal cu acces rapid la canale, continuare vizionare și titluri recente.
+- [Live TV România](https://siltv.eu/live): Canale Live TV grupate pe genuri cu redare HLS/MPEG-TS și proxy SSRF-safe.
+- [Sport & Digi Sport Live](https://siltv.eu/sport): Canale Sport organizate cu program EPG live și date structurate BroadcastChannel.
+- [Filme & Desene VOD](https://siltv.eu/movies): Catalog VOD cu filtrare după gen/an/rating, subtitrări WebVTT și metadate Movie JSON-LD.
+- [Seriale pe Sezoane](https://siltv.eu/series): Seriale pe sezoane și episoade cu reluare automată și TVSeries JSON-LD.
+- [Ghid TV EPG](https://siltv.eu/epg): Grilă XMLTV pe 24h cu fus orar configurabil și funcții Catch-up / Timeshift.
+- [Addon TV (.wgt / .apk)](https://siltv.eu/addons): Pachete pentru Samsung Tizen Smart TV (`.wgt`) și Android / Android TV (`.apk`) cu pași de instalare.
+- [Abonamente & Planuri](https://siltv.eu/plans): Planuri de acces și integrare Stripe / PayPal.
+- [Contact & Suport](https://siltv.eu/contact): Suport tehnic și asistență configurare dispozitive.
+- [Despre SilTV](https://siltv.eu/about): Informații despre platformă și declarație legală.
+- [Termeni de utilizare](https://siltv.eu/terms): Termenii de utilizare ai playerului.
+- [Politica de confidențialitate](https://siltv.eu/privacy): Informații GDPR și criptare client-side AES-GCM.
+
+## Documentație în repository
+
+- [README.md](./README.md): Prezentare completă bilingvă (RO/EN), arhitectură, instalare, Nginx, PM2 și securitate.
+- [AGENTS.md](./AGENTS.md): Ghid pentru agenți AI, structura codului, invarianți de securitate și comenzi de verificare.
+- [SECURITY.md](./SECURITY.md): Politica de securitate și arhitectura protecției SSRF / RBAC / AES-GCM.
+- [security_spec.md](./security_spec.md): Invarianții regulilor Firestore și testele adversariale ("Dirty Dozen").
+- [CONTRIBUTING.md](./CONTRIBUTING.md): Ghid de contribuție și standarde PR.
+- [CITATION.cff](./CITATION.cff): Metadate de citare academică și software (MIT).
+
+## Stack tehnic & Securitate
+
+- **Frontend**: React 19, TypeScript 5.9, Vite 8, Tailwind CSS v4, React Router 7, hls.js, mpegts.js, IndexedDB, Web Workers, PWA.
+- **Backend**: Node.js 20+, Express 5 (`server.js`), proxy video SSRF-safe cu validare DNS anti-IP privat, Web Push (VAPID), Nodemailer SMTP, rate limiting.
+- **Bază de date & Auth**: Firebase Authentication (Google + Email verificat + Cloudflare Turnstile), Cloud Firestore cu reguli stricte RBAC (`firestore.rules`), criptare opțională AES-GCM 256-bit în browser.
+- **Indexare & SEO**: JSON-LD dinamic (`WebApplication`, `Organization`, `Movie`, `TVSeries`, `BroadcastChannel`, `BreadcrumbList`), `/robots.txt` optimizat pentru crawlere AI, `/llms.txt`, `/sitemap.xml`, `/rss.xml` și IndexNow.

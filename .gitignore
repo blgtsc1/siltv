@@ -1,0 +1,40 @@
+# Dependencies & builds
+node_modules/
+dist/
+dev-dist/
+.next/
+coverage/
+.vite/
+
+# Environment & credentials (never commit secrets)
+.env
+.env.*
+!.env.example
+firebase-applet-config.json
+!firebase-applet-config.example.json
+service-account*.json
+*service-account*.json
+firebase-adminsdk*.json
+*.pem
+*.key
+
+# Runtime state, analytics, visitor IPs, push subscriptions & local secrets
+.siltv-secrets.json
+.siltv-analytics.json
+.siltv-*.json
+data/
+uploads/
+
+# IDE, AI Studio artifacts, temp files, backups & archives
+.aistudio/
+.cache/
+tmp/
+temp/
+*.log
+*.zip
+*.tar.gz
+*.tgz
+*.bak
+*.backup
+.DS_Store
+Thumbs.db
