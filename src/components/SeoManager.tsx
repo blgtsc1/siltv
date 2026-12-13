@@ -27,76 +27,76 @@ const ROUTE_SEO: Array<{ match: (path: string) => boolean; meta: RouteSeoMeta }>
   {
     match: (p) => p === '/',
     meta: {
-      title: 'SilTV — Player IPTV Live TV, Sport, Filme, Seriale & Addon TV',
+      title: 'SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, EPG & Addon TV)',
       description:
-        'Urmărește Live TV România, Sport (Digi Sport, Prima Sport, Eurosport), Știri, Filme, Seriale, Ghid EPG și descarcă aplicații Addon TV (.wgt și .apk) pe SilTV.',
+        'Organizează și redă propriile liste M3U și Xtream Codes (Live TV, Sport, VOD, Seriale, Ghid EPG XMLTV) și descarcă aplicații Addon TV (.wgt și .apk) pe SilTV.',
       keywords:
-        'SilTV, IPTV Romania, Live TV, Digi Sport, Sport Live, Filme, Seriale, Ghid EPG, Addon TV, Samsung WGT, Android APK',
+        'SilTV, player IPTV, M3U, Xtream Codes, Live TV player, VOD, Seriale, Ghid EPG XMLTV, Addon TV, Samsung WGT, Android APK',
     },
   },
   {
     match: (p) => p === '/live',
     meta: {
-      title: 'Live TV România — Sport, Știri, Filme & General | SilTV',
+      title: 'Player Live TV — Liste M3U, HLS & MPEG-TS | SilTV',
       description:
-        'Canale Live TV organizate pe genuri: Sport (Digi Sport, Prima Sport, Eurosport), Știri, Filme, General, Copii & Desene, Documentare și Muzică.',
-      keywords: 'Live TV Romania, Digi Sport Live, Sport TV, Stiri Live, canale TV online, SilTV',
+        'Organizează canalele tale Live TV pe genuri (Sport, Știri, Filme, General, Documentare) cu redare HLS/MPEG-TS și ghid EPG integrat.',
+      keywords: 'Player Live TV, IPTV M3U, HLS player, MPEG-TS, EPG XMLTV, SilTV',
     },
   },
   {
     match: (p) => p === '/sport',
     meta: {
-      title: 'Digi Sport Live & Sport TV — Canale Live și Program EPG | SilTV',
+      title: 'Secțiune Sport & Program EPG — Player IPTV | SilTV',
       description:
-        'Urmărește canalele Digi Sport 1, 2, 3, 4 și posturile Sport Live în format HD/4K cu acces rapid la programul EPG actualizat pe SilTV.',
+        'Accesează rapid canalele de sport din listele tale M3U/Xtream și consultă programul EPG actualizat în timp real în playerul SilTV.',
       keywords:
-        'Digi Sport Live, Digi Sport 1, Digi Sport 2, Digi Sport 3, Digi Sport 4, Program Digi Sport EPG, Sport TV Romania, SilTV',
+        'Player Sport IPTV, Program Sport EPG, XMLTV Sport, Liste M3U Sport, SilTV',
     },
   },
   {
     match: (p) => p.startsWith('/movies'),
     meta: {
-      title: 'Filme & Desene Animate Online | SilTV',
+      title: 'Player Filme & VOD — Organizator Media IPTV | SilTV',
       description:
-        'Explorează colecția de filme și desene animate în playerul SilTV cu redare rapidă HD și listă personală de vizionare.',
-      keywords: 'Filme online, Desene animate, VOD IPTV, SilTV filme',
+        'Explorează și redă colecția ta de filme și animații VOD din sursele tale IPTV cu subtitrări WebVTT și listă personală de vizionare.',
+      keywords: 'Player VOD IPTV, Filme M3U, Subtitrari WebVTT, SilTV',
     },
   },
   {
     match: (p) => p.startsWith('/series'),
     meta: {
-      title: 'Seriale Online pe Sezoane și Episoade | SilTV',
+      title: 'Player Seriale pe Sezoane și Episoade | SilTV',
       description:
-        'Urmărește serialele preferate pe sezoane și episoade cu reluare automată exact de unde ai rămas în SilTV.',
-      keywords: 'Seriale online, episoade, player seriale IPTV, SilTV',
+        'Organizează serialele din listele tale IPTV pe sezoane și episoade cu reluare automată exact de unde ai rămas în SilTV.',
+      keywords: 'Player seriale IPTV, sezoane episoade M3U, Xtream VOD, SilTV',
     },
   },
   {
     match: (p) => p === '/epg',
     meta: {
-      title: 'Ghid TV EPG — Program TV Live | SilTV',
+      title: 'Ghid TV EPG (XMLTV) & Catch-up | SilTV',
       description:
-        'Consultă programul TV complet (Ghid EPG) pentru posturile românești și internaționale direct din SilTV.',
-      keywords: 'Ghid TV, Program TV, EPG Romania, XMLTV, SilTV',
+        'Importă și consultă programul TV complet (Ghid EPG XMLTV) pe 24h cu fus orar configurabil și Timeshift direct din SilTV.',
+      keywords: 'Ghid TV EPG, XMLTV player, Timeshift Catch-up, SilTV',
     },
   },
   {
     match: (p) => p === '/addons',
     meta: {
-      title: 'Addon TV — Descărcări Samsung Smart TV (.wgt), Android TV (.apk) & Addonuri | SilTV',
+      title: 'Addon TV — Aplicații Samsung Tizen (.wgt) & Android TV (.apk) | SilTV',
       description:
         'Descarcă pachete oficiale Addon TV, aplicația Samsung Smart TV Tizen (.wgt), aplicația Android / Android TV (.apk) și instrucțiuni pas cu pas de instalare.',
       keywords:
-        'Addon TV, Samsung Tizen WGT, Android TV APK, instalare IPTV Smart TV, SilTV APK, SilTV WGT',
+        'Addon TV, Samsung Tizen WGT, Android TV APK, instalare player IPTV Smart TV, SilTV APK, SilTV WGT',
     },
   },
   {
     match: (p) => p === '/plans',
     meta: {
-      title: 'Abonamente & Plată — Stripe, PayPal | SilTV',
+      title: 'Planuri & Activare Cont Player | SilTV',
       description:
-        'Alege planul SilTV potrivit și activează accesul complet la Live TV, Filme, Seriale și Ghid EPG prin Stripe sau PayPal.',
-      keywords: 'Abonament SilTV, preturi IPTV, plata Stripe PayPal',
+        'Alege planul SilTV potrivit pentru sincronizare multi-dispozitiv, profile cu control parental și opțiuni avansate de player.',
+      keywords: 'Planuri SilTV, activare player IPTV, sincronizare dispozitive',
     },
   },
   {
@@ -944,15 +944,15 @@ export const SeoManager: React.FC = () => {
       }
 
       const sportCanonical = `${origin}/sport`;
-      const title = `Digi Sport Live & Sport TV — Canale Live și Program EPG | ${appName}`;
+      const title = `Secțiune Sport & Program EPG — Player IPTV | ${appName}`;
       const description = truncateDescription(
         digiNames
-          ? `Urmărește ${digiNames}${
+          ? `Organizează ${digiNames}${
               sportChannelsCount > digiChannels.length
                 ? ` și alte ${sportChannelsCount - digiChannels.length} canale Sport`
                 : ''
-            } live, cu acces rapid la programul EPG în timp real pe ${appName}.`
-          : `Urmărește canalele Digi Sport 1, 2, 3, 4 și posturile Sport Live cu link-uri rapide către programul EPG actualizat pe ${appName}.`
+            } din sursele tale IPTV cu acces rapid la programul EPG în timp real pe ${appName}.`
+          : `Accesează canalele de sport din listele tale M3U/Xtream cu legături rapide către programul EPG XMLTV actualizat pe ${appName}.`
       );
 
       document.title = title;
@@ -962,13 +962,10 @@ export const SeoManager: React.FC = () => {
         'name',
         'keywords',
         [
-          'Digi Sport Live',
-          'Digi Sport 1',
-          'Digi Sport 2',
-          'Digi Sport 3',
-          'Digi Sport 4',
-          'Program Digi Sport EPG',
-          'Sport TV Romania',
+          'Player Sport IPTV',
+          'Program Sport EPG',
+          'XMLTV Sport',
+          'Liste M3U Sport',
           appName,
         ].join(', ')
       );

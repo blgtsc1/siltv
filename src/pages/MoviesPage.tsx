@@ -464,7 +464,7 @@ export const MoviesPage: React.FC = () => {
     return ids;
   }, [watchProgress]);
 
-  const openQuickReviewModal = (movie: MovieItem) => {
+  const _openQuickReviewModal = (movie: MovieItem) => {
     const existing = getUserReviewForItem('movie', movie.id, firebaseUser?.uid);
     setReviewModalMovie(movie);
     setReviewStars(existing?.rating || 0);

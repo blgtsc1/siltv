@@ -771,7 +771,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const ld = await lr.json();
             if (ld?.url) activeUrl = ld.url;
           }
-        } catch {}
+        } catch {
+          // Ignore optional subtitle lookup failure
+        }
       }
       if (aborted) return;
       if (!activeUrl) {

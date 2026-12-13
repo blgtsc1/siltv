@@ -20,6 +20,8 @@ import nodemailer from 'nodemailer';
 import * as webpush from 'web-push';
 import admin from 'firebase-admin';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import { applySecurityHeaders, isValidAdminSecret as checkAdminSecretHeader } from './server/security.js';
+import { createSeoManager } from './server/seo.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1023,14 +1025,7 @@ async function getServerConfigs(bearerToken) {
 
 // --- Auth & RBAC Middlewares ---
 function isValidAdminSecret(req) {
-  if (!ADMIN_API_SECRET || ADMIN_API_SECRET.length < 16) return false;
-  const rawHeader = req.headers['x-admin-secret'];
-  const provided = Array.isArray(rawHeader) ? String(rawHeader[0] || '') : String(rawHeader || '');
-  if (!provided) return false;
-  const a = Buffer.from(provided.trim(), 'utf8');
-  const b = Buffer.from(ADMIN_API_SECRET, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return checkAdminSecretHeader(req, ADMIN_API_SECRET);
 }
 
 function extractToken(req) {
@@ -1216,12 +1211,7 @@ function rewriteM3u8Manifest(manifestText, baseUrl, stToken) {
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  next();
-});
+app.use(applySecurityHeaders);
 app.use(express.json({ limit: '2mb' }));
 
 // === SILTV_IP_BLOCK_SYSTEM ===
@@ -1828,7 +1818,9 @@ function extractUrlExpireMs(url) {
     if (Number.isFinite(expSec) && expSec > 0) {
       expiresAt = Math.max(Date.now() + 5 * 60_000, expSec * 1000 - 10 * 60_000);
     }
-  } catch {}
+  } catch {
+    // Fallback to default expiration window
+  }
   return expiresAt;
 }
 
@@ -1882,7 +1874,9 @@ async function fetchCaptionTracksFromWatchPage(videoId) {
         }
       }
     }
-  } catch {}
+  } catch {
+    // Caption track fallback unavailable
+  }
   return [];
 }
 
@@ -2643,7 +2637,11 @@ app.head('/api/yt-seg/:assetId', handleYoutubeAssetRequest);
 // === SILTV SUBTITLES UPLOAD START ===
 const SUBTITLES_DIR = _ytPath.join(process.cwd(), 'uploads', 'subtitles');
 const SUBTITLES_MAP_FILE = _ytPath.join(SUBTITLES_DIR, 'map.json');
-try { _ytFs.mkdirSync(SUBTITLES_DIR, { recursive: true }); } catch {}
+try {
+  _ytFs.mkdirSync(SUBTITLES_DIR, { recursive: true });
+} catch {
+  // Directory may already exist
+}
 
 function readSubMap() {
   try {
@@ -2651,7 +2649,9 @@ function readSubMap() {
       const parsed = JSON.parse(_ytFs.readFileSync(SUBTITLES_MAP_FILE, 'utf8'));
       return { byId: parsed.byId || {}, byUrl: parsed.byUrl || {} };
     }
-  } catch {}
+  } catch {
+    // Fallback to empty subtitle map
+  }
   return { byId: {}, byUrl: {} };
 }
 
@@ -4381,426 +4381,17 @@ app.post('/api/payments/notify-admin', requireAuth, async (req, res) => {
   }
 });
 
-// --- SEO & AI Indexing Routes: /robots.txt, /sitemap.xml, /rss.xml, /llms.txt & IndexNow ---
-const SEO_CATALOG_CACHE_TTL_MS = 5 * 60_000;
-let seoCatalogCache = {
-  fetchedAt: 0,
-  movies: [],
-  series: [],
-  addons: [],
-  categories: [],
-  pages: [],
-};
-
-async function fsQueryPublicCollection(colId, filterField, filterBool, maxItems = 40) {
-  if (!FIREBASE_PROJECT_ID) return [];
-  if (hasServiceAccount && adminDb) {
-    try {
-      const snap = await adminDb
-        .collection(colId)
-        .where(filterField, '==', filterBool)
-        .limit(maxItems)
-        .get();
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    } catch {
-      return [];
-    }
-  }
-  try {
-    const res = await fetch(`${firestoreRestBase()}:runQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: colId }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: filterField },
-              op: 'EQUAL',
-              value: { booleanValue: filterBool },
-            },
-          },
-          limit: maxItems,
-        },
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return [];
-    const rows = await res.json();
-    if (!Array.isArray(rows)) return [];
-    return rows
-      .filter((r) => r && r.document)
-      .map((r) => {
-        const parts = String(r.document.name || '').split('/');
-        return { id: parts[parts.length - 1], ...fromFirestoreDoc(r.document) };
-      });
-  } catch {
-    return [];
-  }
-}
-
-async function getPublicSeoCatalog() {
-  const now = Date.now();
-  if (seoCatalogCache.fetchedAt > 0 && now - seoCatalogCache.fetchedAt < SEO_CATALOG_CACHE_TTL_MS) {
-    return seoCatalogCache;
-  }
-  try {
-    const [movies, series, addons, categories, pages] = await Promise.all([
-      fsQueryPublicCollection('defaultMovies', 'enabled', true, 30),
-      fsQueryPublicCollection('defaultSeries', 'enabled', true, 30),
-      fsQueryPublicCollection('tvAddons', 'enabled', true, 20),
-      fsQueryPublicCollection('defaultCategories', 'hidden', false, 30),
-      fsQueryPublicCollection('configPages', 'published', true, 15),
-    ]);
-    seoCatalogCache = {
-      fetchedAt: now,
-      movies,
-      series,
-      addons,
-      categories,
-      pages,
-    };
-  } catch {
-    // Keep last known catalog snapshot
-  }
-  return seoCatalogCache;
-}
-
-function escapeXml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function getIndexNowKey() {
-  const fromEnv = String(process.env.INDEXNOW_KEY || '').trim();
-  if (/^[a-zA-Z0-9-]{8,128}$/.test(fromEnv)) return fromEnv;
-  try {
-    const keyFile = path.resolve(__dirname, 'data', 'indexnow-key.txt');
-    if (fs.existsSync(keyFile)) {
-      const fromFile = fs.readFileSync(keyFile, 'utf8').trim();
-      if (/^[a-zA-Z0-9-]{8,128}$/.test(fromFile)) return fromFile;
-    }
-  } catch {
-    // ignore
-  }
-  return '';
-}
-
-function getPublicSiteOrigin(req) {
-  const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (configured && /^https?:\/\//i.test(configured)) {
-    return configured;
-  }
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
-    .split(',')[0]
-    .trim();
-  const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000')
-    .split(',')[0]
-    .trim();
-  return `${proto}://${host}`;
-}
-
-app.get('/robots.txt', (req, res) => {
-  const origin = getPublicSiteOrigin(req);
-  const aiBots = [
-    'Googlebot',
-    'Google-Extended',
-    'Bingbot',
-    'OAI-SearchBot',
-    'ChatGPT-User',
-    'GPTBot',
-    'PerplexityBot',
-    'ClaudeBot',
-    'Applebot-Extended',
-  ];
-  const privateDisallow = [
-    'Disallow: /admin',
-    'Disallow: /api/',
-    'Disallow: /auth/',
-    'Disallow: /settings',
-    'Disallow: /sources',
-    'Disallow: /favorites',
-  ];
-  const botBlocks = aiBots.flatMap((bot) => [
-    `User-agent: ${bot}`,
-    'Allow: /',
-    ...privateDisallow,
-    '',
-  ]);
-  const body = [
-    'User-agent: *',
-    'Allow: /',
-    ...privateDisallow,
-    '',
-    ...botBlocks,
-    `Sitemap: ${origin}/sitemap.xml`,
-    `# RSS Feed: ${origin}/rss.xml`,
-    `# LLM Guide: ${origin}/llms.txt`,
-    '',
-  ].join('\n');
-  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  return res.status(200).send(body);
+// --- SEO, AI Indexing & SSR Meta Routes (modularized in server/seo.js) ---
+const seoManager = createSeoManager({
+  rootDir: __dirname,
+  firebaseProjectId: FIREBASE_PROJECT_ID,
+  hasServiceAccount,
+  adminDb,
+  firestoreRestBase,
+  fromFirestoreDoc,
+  fsGetDoc,
 });
-
-app.get('/llms.txt', async (req, res) => {
-  const origin = getPublicSiteOrigin(req);
-  const catalog = await getPublicSeoCatalog();
-  const today = new Date().toISOString().slice(0, 10);
-
-  const lines = [
-    '# SilTV — Player Web IPTV Multi-Dispozitiv',
-    '',
-    '> SilTV este un player web IPTV open-source (React 19, Vite, Express, Firebase Firestore, PWA) pentru Live TV, Sport, Filme (VOD), Seriale, Ghid TV EPG (XMLTV) cu Catch-up și descărcări Addon TV (.wgt Samsung Tizen Smart TV și .apk Android TV). SilTV este exclusiv un player multimedia; nu găzduiește și nu distribuie conținut protejat prin drepturi de autor.',
-    '',
-    `- Website live: ${origin}/`,
-    '- Cod sursă (GitHub): https://github.com/blgtsc1/siltv',
-    '- Documentație AI (DeepWiki): https://deepwiki.com/blgtsc1/siltv',
-    '- Hugging Face Org: https://huggingface.co/siltv',
-    '- Hugging Face Space: https://huggingface.co/spaces/siltv/siltv',
-    `- Sitemap XML: ${origin}/sitemap.xml`,
-    `- Flux RSS: ${origin}/rss.xml`,
-    `- Ultima actualizare: ${today}`,
-    '',
-    '## Secțiuni principale',
-    `- [Acasă](${origin}/): Pagina principală cu acces rapid la canale, continuare vizionare și conținut recent.`,
-    `- [Live TV România](${origin}/live): Canale Live TV organizate pe genuri cu redare HLS/MPEG-TS și proxy SSRF-safe.`,
-    `- [Sport & Digi Sport Live](${origin}/sport): Secțiune dedicată canalelor de sport cu integrare program EPG în timp real.`,
-    `- [Filme & Desene VOD](${origin}/movies): Catalog Filme și Desene Animate cu metadate JSON-LD și subtitrări WebVTT.`,
-    `- [Seriale pe Sezoane](${origin}/series): Seriale organizate pe sezoane și episoade cu reluare automată.`,
-    `- [Ghid TV EPG (XMLTV)](${origin}/epg): Grilă orară pe 24h cu decalaj fus orar configurabil și Timeshift / Catch-up.`,
-    `- [Addon TV (.wgt / .apk)](${origin}/addons): Aplicații dedicate pentru Samsung Tizen Smart TV (.wgt) și Android / Android TV (.apk).`,
-    `- [Abonamente & Planuri](${origin}/plans): Informații despre planurile de acces și metodele de plată (Stripe, PayPal).`,
-    `- [Contact & Suport](${origin}/contact): Date de suport tehnic și configurare Smart TV.`,
-    `- [Despre SilTV](${origin}/about): Detalii tehnice și declarație legală despre natura de player multimedia.`,
-    `- [Termeni de utilizare](${origin}/terms): Condițiile de utilizare ale aplicației SilTV.`,
-    `- [Politica de confidențialitate](${origin}/privacy): Protecția datelor și criptarea client-side AES-GCM.`,
-    '',
-    '## Fluxuri și indexare',
-    `- [Sitemap XML](${origin}/sitemap.xml): Lista completă a rutelor publice și a paginilor media indexabile.`,
-    `- [RSS 2.0 Feed](${origin}/rss.xml): Flux RSS cu actualizările secțiunilor, pachetelor Addon TV și titlurilor publice.`,
-    `- [Robots.txt](${origin}/robots.txt): Reguli explicite de acces pentru crawlere de căutare și agenți AI.`,
-  ];
-
-  if (catalog.categories.length > 0) {
-    lines.push('', '## Categorii active');
-    for (const cat of catalog.categories.slice(0, 20)) {
-      const name = String(cat.name || cat.id || '').trim();
-      if (name) {
-        lines.push(`- [${name}](${origin}/live?genre=${encodeURIComponent(name)})`);
-      }
-    }
-  }
-
-  if (catalog.addons.length > 0) {
-    lines.push('', '## Pachete Addon TV (.wgt / .apk)');
-    for (const addon of catalog.addons.slice(0, 12)) {
-      const name = String(addon.name || addon.id || '').trim();
-      const ver = addon.version ? ` v${addon.version}` : '';
-      const plat = addon.platform ? ` (${addon.platform})` : '';
-      if (name) {
-        lines.push(`- [${name}${ver}${plat}](${origin}/addons): ${String(addon.description || '').trim().slice(0, 140)}`);
-      }
-    }
-  }
-
-  if (catalog.movies.length > 0) {
-    lines.push('', '## Ultimele filme în catalog');
-    for (const m of catalog.movies.slice(0, 15)) {
-      const title = String(m.title || '').trim();
-      if (title && /^[a-zA-Z0-9_-]{1,128}$/.test(String(m.id || ''))) {
-        const yr = m.year ? ` (${m.year})` : '';
-        lines.push(`- [${title}${yr}](${origin}/movies/${encodeURIComponent(m.id)})`);
-      }
-    }
-  }
-
-  if (catalog.series.length > 0) {
-    lines.push('', '## Ultimele seriale în catalog');
-    for (const s of catalog.series.slice(0, 15)) {
-      const title = String(s.title || '').trim();
-      if (title && /^[a-zA-Z0-9_-]{1,128}$/.test(String(s.id || ''))) {
-        const yr = s.year ? ` (${s.year})` : '';
-        lines.push(`- [${title}${yr}](${origin}/series/${encodeURIComponent(s.id)})`);
-      }
-    }
-  }
-
-  lines.push(
-    '',
-    '## Arhitectură & Securitate',
-    '- **Frontend**: React 19, TypeScript, Vite 8, Tailwind CSS v4, hls.js, mpegts.js, IndexedDB, Web Workers, PWA.',
-    '- **Backend**: Node.js 20+ + Express 5 (`server.js`), proxy SSRF-safe cu verificare DNS anti-IP privat, Web Push VAPID, rate limiting.',
-    '- **Autentificare & Date**: Firebase Auth (Google + Email verificat), Cloud Firestore cu reguli stricte RBAC, criptare opțională AES-GCM 256-bit (PBKDF2-SHA256) în browser pentru sursele utilizatorului.',
-    '- **Licență**: MIT (open-source).',
-    ''
-  );
-
-  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=1800');
-  return res.status(200).send(lines.join('\n'));
-});
-
-app.get('/rss.xml', async (req, res) => {
-  const origin = getPublicSiteOrigin(req);
-  const catalog = await getPublicSeoCatalog();
-  const nowRfc = new Date().toUTCString();
-
-  const items = [
-    {
-      title: 'SilTV — Player Web IPTV Live TV, Filme, Seriale & Ghid EPG',
-      link: `${origin}/`,
-      guid: `${origin}/#home`,
-      description: 'Player IPTV multi-dispozitiv (Web, Samsung Tizen .wgt, Android TV .apk) cu suport M3U, Xtream Codes, EPG XMLTV și Catch-up.',
-      pubDate: nowRfc,
-    },
-    {
-      title: 'Sport & Digi Sport Live — Program EPG Actualizat',
-      link: `${origin}/sport`,
-      guid: `${origin}/#sport`,
-      description: 'Secțiunea Sport cu acces rapid la grila EPG și transmisiuni live HD/4K.',
-      pubDate: nowRfc,
-    },
-    {
-      title: 'Addon TV — Descărcări Samsung Smart TV (.wgt) & Android TV (.apk)',
-      link: `${origin}/addons`,
-      guid: `${origin}/#addons`,
-      description: 'Pachete oficiale Addon TV și ghid de instalare pas cu pas pentru Smart TV.',
-      pubDate: nowRfc,
-    },
-    {
-      title: 'Ghid TV EPG — Program TV XMLTV pe 24 de ore',
-      link: `${origin}/epg`,
-      guid: `${origin}/#epg`,
-      description: 'Ghid TV interactiv cu fus orar configurabil și funcții Catch-up / Timeshift.',
-      pubDate: nowRfc,
-    },
-  ];
-
-  for (const addon of catalog.addons.slice(0, 8)) {
-    const name = String(addon.name || '').trim();
-    if (!name) continue;
-    items.push({
-      title: `Addon TV: ${name}${addon.version ? ` v${addon.version}` : ''}`,
-      link: `${origin}/addons`,
-      guid: `${origin}/addons#${addon.id}`,
-      description: String(addon.description || `Pachet Addon TV pentru ${addon.platform || 'Smart TV'}`).slice(0, 300),
-      pubDate: nowRfc,
-    });
-  }
-
-  for (const m of catalog.movies.slice(0, 12)) {
-    const title = String(m.title || '').trim();
-    if (!title || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(m.id || ''))) continue;
-    const link = `${origin}/movies/${encodeURIComponent(m.id)}`;
-    items.push({
-      title: `${title}${m.year ? ` (${m.year})` : ''} — Film`,
-      link,
-      guid: link,
-      description: String(m.plot || `Urmărește ${title} în playerul SilTV.`).slice(0, 300),
-      pubDate: nowRfc,
-    });
-  }
-
-  for (const s of catalog.series.slice(0, 12)) {
-    const title = String(s.title || '').trim();
-    if (!title || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(s.id || ''))) continue;
-    const link = `${origin}/series/${encodeURIComponent(s.id)}`;
-    items.push({
-      title: `${title}${s.year ? ` (${s.year})` : ''} — Serial`,
-      link,
-      guid: link,
-      description: String(s.plot || `Urmărește serialul ${title} pe sezoane și episoade în SilTV.`).slice(0, 300),
-      pubDate: nowRfc,
-    });
-  }
-
-  const xml = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
-    '  <channel>',
-    '    <title>SilTV — Player IPTV, Ghid EPG &amp; Addon TV</title>',
-    `    <link>${escapeXml(origin)}/</link>`,
-    `    <atom:link href="${escapeXml(origin)}/rss.xml" rel="self" type="application/rss+xml" />`,
-    '    <description>Actualizări, secțiuni, pachete Addon TV (.wgt / .apk) și catalog media public pe SilTV.</description>',
-    '    <language>ro-ro</language>',
-    `    <lastBuildDate>${nowRfc}</lastBuildDate>`,
-    ...items.map(
-      (it) =>
-        `    <item>\n      <title>${escapeXml(it.title)}</title>\n      <link>${escapeXml(it.link)}</link>\n      <guid isPermaLink="false">${escapeXml(it.guid)}</guid>\n      <description>${escapeXml(it.description)}</description>\n      <pubDate>${it.pubDate}</pubDate>\n    </item>`
-    ),
-    '  </channel>',
-    '</rss>',
-  ].join('\n');
-
-  res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=1800');
-  return res.status(200).send(xml);
-});
-
-app.get('/sitemap.xml', async (req, res) => {
-  const origin = getPublicSiteOrigin(req);
-  const today = new Date().toISOString().slice(0, 10);
-  const catalog = await getPublicSeoCatalog();
-
-  const urls = [
-    { path: '/', priority: '1.0', changefreq: 'daily' },
-    { path: '/live', priority: '0.9', changefreq: 'daily' },
-    { path: '/sport', priority: '0.95', changefreq: 'hourly' },
-    { path: '/movies', priority: '0.9', changefreq: 'daily' },
-    { path: '/series', priority: '0.9', changefreq: 'daily' },
-    { path: '/epg', priority: '0.8', changefreq: 'hourly' },
-    { path: '/addons', priority: '0.9', changefreq: 'weekly' },
-    { path: '/plans', priority: '0.8', changefreq: 'weekly' },
-    { path: '/contact', priority: '0.6', changefreq: 'monthly' },
-    { path: '/about', priority: '0.5', changefreq: 'monthly' },
-    { path: '/terms', priority: '0.4', changefreq: 'yearly' },
-    { path: '/privacy', priority: '0.4', changefreq: 'yearly' },
-    { path: '/llms.txt', priority: '0.7', changefreq: 'daily' },
-    { path: '/rss.xml', priority: '0.7', changefreq: 'daily' },
-  ];
-
-  for (const m of catalog.movies.slice(0, 30)) {
-    if (m?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(String(m.id))) {
-      urls.push({ path: `/movies/${encodeURIComponent(m.id)}`, priority: '0.75', changefreq: 'weekly' });
-    }
-  }
-  for (const s of catalog.series.slice(0, 30)) {
-    if (s?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(String(s.id))) {
-      urls.push({ path: `/series/${encodeURIComponent(s.id)}`, priority: '0.75', changefreq: 'weekly' });
-    }
-  }
-
-  const xml = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-    ...urls.map(
-      (u) =>
-        `  <url>\n    <loc>${escapeXml(origin)}${escapeXml(u.path)}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
-    ),
-    '</urlset>',
-  ].join('\n');
-
-  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  return res.status(200).send(xml);
-});
-
-// IndexNow domain ownership verification file (/:key.txt)
-app.get(/^\/([a-zA-Z0-9-]{8,128})\.txt$/, (req, res, next) => {
-  const activeKey = getIndexNowKey();
-  const requested = String(req.params[0] || '');
-  if (!activeKey || requested !== activeKey) {
-    return next();
-  }
-  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-  return res.status(200).send(activeKey);
-});
+seoManager.registerSeoRoutes(app);
 
 // --- Addon TV File Storage & Download Statistics (.wgt, .apk, .zip, .json, etc.) ---
 const ADDON_DATA_DIR = path.resolve(__dirname, 'data');
@@ -5565,12 +5156,20 @@ export class ErrorOverlay {}
     });
   } else {
     const distDir = path.join(__dirname, 'dist');
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '365d', immutable: true }));
     app.use(express.static(distDir, { maxAge: '1d', index: false }));
-    app.use((req, res, next) => {
+    app.use(async (req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
-        return res.sendFile(indexFile);
+        try {
+          const html = await seoManager.renderSpaHtmlWithSeo(req, indexFile);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          return res.status(200).send(html);
+        } catch {
+          return res.sendFile(indexFile);
+        }
       }
       return res.status(404).send('Rulează mai întâi npm run build.');
     });

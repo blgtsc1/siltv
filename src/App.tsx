@@ -1,6 +1,5 @@
 import { AnnouncementPopup } from '@/components/AnnouncementPopup';
-import ChatWidget from "./components/ChatWidget";
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AppShell } from '@/components/AppShell';
@@ -12,21 +11,33 @@ import { MediaProvider } from '@/contexts/MediaContext';
 import { RatingsProvider } from '@/contexts/RatingsContext';
 import { PushNotificationsProvider } from '@/contexts/PushNotificationsContext';
 import { reportAnalyticsEvent } from '@/lib/analyticsReporter';
-import { AuthPage } from '@/pages/AuthPage';
-import { HomePage } from '@/pages/HomePage';
-import { LiveTvPage } from '@/pages/LiveTvPage';
-import { MoviesPage } from '@/pages/MoviesPage';
-import { SeriesPage } from '@/pages/SeriesPage';
-import { EpgPage } from '@/pages/EpgPage';
-import { AddonsPage } from '@/pages/AddonsPage';
-import { SourcesPage } from '@/pages/SourcesPage';
-import { FavoritesHistoryPage } from '@/pages/FavoritesHistoryPage';
-import { SearchPage } from '@/pages/SearchPage';
-import { ContactPage } from '@/pages/ContactPage';
-import { PlansPage } from '@/pages/PlansPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { CmsPage } from '@/pages/CmsPage';
-import { AdminPanelPage } from '@/pages/AdminPanelPage';
+
+const ChatWidget = lazy(() => import('./components/ChatWidget'));
+const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })));
+const LiveTvPage = lazy(() => import('@/pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
+const MoviesPage = lazy(() => import('@/pages/MoviesPage').then((m) => ({ default: m.MoviesPage })));
+const SeriesPage = lazy(() => import('@/pages/SeriesPage').then((m) => ({ default: m.SeriesPage })));
+const EpgPage = lazy(() => import('@/pages/EpgPage').then((m) => ({ default: m.EpgPage })));
+const AddonsPage = lazy(() => import('@/pages/AddonsPage').then((m) => ({ default: m.AddonsPage })));
+const SourcesPage = lazy(() => import('@/pages/SourcesPage').then((m) => ({ default: m.SourcesPage })));
+const FavoritesHistoryPage = lazy(() =>
+  import('@/pages/FavoritesHistoryPage').then((m) => ({ default: m.FavoritesHistoryPage }))
+);
+const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })));
+const ContactPage = lazy(() => import('@/pages/ContactPage').then((m) => ({ default: m.ContactPage })));
+const PlansPage = lazy(() => import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })));
+const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const CmsPage = lazy(() => import('@/pages/CmsPage').then((m) => ({ default: m.CmsPage })));
+const AdminPanelPage = lazy(() =>
+  import('@/pages/AdminPanelPage').then((m) => ({ default: m.AdminPanelPage }))
+);
+
+const RouteFallback: React.FC = () => (
+  <div className="flex-1 min-h-[60vh] bg-[var(--bg-app)] text-[var(--text-secondary)] flex items-center justify-center text-sm">
+    Se încarcă...
+  </div>
+);
 
 let lastTrackedVisit: { key: string; at: number } = { key: '', at: 0 };
 
@@ -112,7 +123,8 @@ const AppRoutes: React.FC = () => {
   const isAdminAllowed = Boolean(firebaseUser && isAdmin);
 
   return (
-    <Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
       <Route path="/auth/login" element={<AuthPage />} />
       <Route path="/auth/register" element={<AuthPage />} />
       <Route path="/auth/forgot-password" element={<AuthPage />} />
@@ -250,7 +262,8 @@ const AppRoutes: React.FC = () => {
         }
       />
       <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 };
 
@@ -268,7 +281,9 @@ export function App() {
                   <SeoManager />
                   <VisitTracker />
                   <AppRoutes />
-                  <ChatWidget />
+                  <Suspense fallback={null}>
+                    <ChatWidget />
+                  </Suspense>
                 </PushNotificationsProvider>
               </RatingsProvider>
             </MediaProvider>

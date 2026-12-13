@@ -17,7 +17,7 @@ export default [
     },
   },
   {
-    files: ['server.js', 'scripts/**/*.{js,mjs}'],
+    files: ['server.js', 'server/**/*.{js,mjs}', 'scripts/**/*.{js,mjs}'],
     languageOptions: {
       globals: {
         process: 'readonly',

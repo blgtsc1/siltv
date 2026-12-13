@@ -23,6 +23,39 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    chunkSizeWarningLimit: 1000,
+    chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-firebase',
+              test: /[\\/]node_modules[\\/](firebase|@firebase)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-player',
+              test: /[\\/]node_modules[\\/](hls\.js|mpegts\.js)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-charts',
+              test: /[\\/]node_modules[\\/](recharts|d3-|victory-vendor)[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'vendor-ui',
+              test: /[\\/]node_modules[\\/](lucide-react|motion|framer-motion|marked|dompurify)[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
   },
 });

@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>SilTV — Player IPTV Live TV, Filme, Seriale &amp; Addon TV</title>
+    <title>SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, EPG &amp; Addon TV)</title>
     <meta
       name="description"
-      content="SilTV este un player IPTV rapid pentru Live TV România, Sport, Știri, Filme, Seriale, Ghid EPG și aplicații Addon TV (.wgt Samsung Tizen și .apk Android TV)."
+      content="SilTV este un player web IPTV open-source pentru liste M3U și Xtream Codes: Live TV, Sport, Filme (VOD), Seriale, Ghid EPG XMLTV și aplicații Addon TV (.wgt Samsung Tizen și .apk Android TV)."
     />
     <meta
       name="keywords"
-      content="SilTV, IPTV Romania, player IPTV, Live TV, Digi Sport, Filme online, Seriale, Ghid EPG, M3U, Xtream Codes, Addon TV, Samsung Tizen WGT, Android TV APK"
+      content="SilTV, player IPTV, IPTV Romania, M3U, M3U8, Xtream Codes, Live TV player, Ghid EPG XMLTV, Catch-up, Addon TV, Samsung Tizen WGT, Android TV APK, PWA"
     />
     <meta name="author" content="SilTV" />
     <meta
@@ -21,20 +21,21 @@
     <meta property="og:locale" content="ro_RO" />
     <meta property="og:site_name" content="SilTV" />
     <meta property="og:url" content="https://siltv.eu/" />
-    <meta property="og:title" content="SilTV — Player IPTV Live TV, Filme, Seriale &amp; Addon TV" />
+    <meta property="og:title" content="SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, EPG &amp; Addon TV)" />
     <meta
       property="og:description"
-      content="Urmărește Live TV, Sport, Știri, Filme, Seriale și descarcă aplicații Addon TV (.wgt / .apk) pentru Smart TV și Android TV pe SilTV."
+      content="Organizează și redă propriile liste M3U și Xtream Codes (Live TV, VOD, Seriale, Ghid EPG XMLTV) și descarcă aplicații Addon TV (.wgt / .apk) pe SilTV."
     />
     <meta property="og:image" content="https://siltv.eu/pwa-512x512.png" />
     <meta property="og:image:alt" content="SilTV — Player IPTV" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="SilTV — Player IPTV Live TV, Filme, Seriale &amp; Addon TV" />
+    <meta name="twitter:title" content="SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, EPG &amp; Addon TV)" />
     <meta
       name="twitter:description"
-      content="Player IPTV rapid pentru Live TV, Sport, Filme, Seriale, Ghid EPG și aplicații Addon TV (.wgt Samsung Smart TV și .apk Android TV)."
+      content="Player web IPTV open-source pentru liste M3U/Xtream, Ghid EPG XMLTV și aplicații Addon TV (.wgt Samsung Tizen și .apk Android TV)."
     />
     <meta name="twitter:image" content="https://siltv.eu/pwa-512x512.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="canonical" href="https://siltv.eu/" />
     <link rel="alternate" type="application/rss+xml" title="SilTV RSS 2.0" href="https://siltv.eu/rss.xml" />
     <link rel="me" href="https://github.com/blgtsc1/siltv" />
@@ -71,7 +72,8 @@
             "applicationCategory": "MultimediaApplication",
             "operatingSystem": "Web, Samsung Tizen Smart TV, Android TV, Android, iOS",
             "inLanguage": "ro-RO",
-            "description": "SilTV este un player IPTV multi-platformă pentru Live TV, Sport, Știri, Filme, Seriale, Ghid EPG și descărcări Addon TV (.wgt și .apk).",
+            "description": "SilTV este un player multimedia IPTV open-source pentru organizarea propriilor liste M3U/Xtream (Live TV, VOD, Seriale, Ghid EPG XMLTV) și aplicații Addon TV (.wgt și .apk).",
+            "license": "https://opensource.org/licenses/MIT",
             "sameAs": [
               "https://github.com/blgtsc1/siltv",
               "https://huggingface.co/siltv",
@@ -81,7 +83,7 @@
             ],
             "offers": {
               "@type": "Offer",
-              "price": "5",
+              "price": "0",
               "priceCurrency": "EUR"
             }
           },

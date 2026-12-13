@@ -41,7 +41,9 @@ const ChannelReportButton: React.FC<{ channelName: string }> = ({ channelName })
     setReported(true);
     try {
       navigator.clipboard?.writeText(`Canal picat: ${channelName}`).catch(() => {});
-    } catch {}
+    } catch {
+      // Clipboard unavailable
+    }
     window.dispatchEvent(new CustomEvent('siltv:open-chat'));
     window.setTimeout(() => setReported(false), 4000);
   };

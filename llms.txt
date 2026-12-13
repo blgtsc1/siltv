@@ -17,9 +17,9 @@
 ## Secțiuni publice pe siltv.eu
 
 - [Acasă](https://siltv.eu/): Panou principal cu acces rapid la canale, continuare vizionare și titluri recente.
-- [Live TV România](https://siltv.eu/live): Canale Live TV grupate pe genuri cu redare HLS/MPEG-TS și proxy SSRF-safe.
-- [Sport & Digi Sport Live](https://siltv.eu/sport): Canale Sport organizate cu program EPG live și date structurate BroadcastChannel.
-- [Filme & Desene VOD](https://siltv.eu/movies): Catalog VOD cu filtrare după gen/an/rating, subtitrări WebVTT și metadate Movie JSON-LD.
+- [Player Live TV](https://siltv.eu/live): Organizator canale Live TV pe genuri cu redare HLS/MPEG-TS și proxy SSRF-safe.
+- [Secțiune Sport & EPG](https://siltv.eu/sport): Vizualizare dedicată canalelor de sport din listele proprii cu program EPG în timp real.
+- [Player Filme & VOD](https://siltv.eu/movies): Organizator VOD cu filtrare după gen/an/rating, subtitrări WebVTT și metadate Movie JSON-LD.
 - [Seriale pe Sezoane](https://siltv.eu/series): Seriale pe sezoane și episoade cu reluare automată și TVSeries JSON-LD.
 - [Ghid TV EPG](https://siltv.eu/epg): Grilă XMLTV pe 24h cu fus orar configurabil și funcții Catch-up / Timeshift.
 - [Addon TV (.wgt / .apk)](https://siltv.eu/addons): Pachete pentru Samsung Tizen Smart TV (`.wgt`) și Android / Android TV (`.apk`) cu pași de instalare.

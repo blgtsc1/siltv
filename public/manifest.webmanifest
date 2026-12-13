@@ -1,0 +1,60 @@
+{
+  "id": "/",
+  "name": "SilTV — Player IPTV Multi-Dispozitiv",
+  "short_name": "SilTV",
+  "description": "Player web IPTV open-source pentru Live TV, Sport, Filme (VOD), Seriale, Ghid EPG XMLTV și Addon TV (.wgt / .apk).",
+  "lang": "ro-RO",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#1a1014",
+  "background_color": "#090c12",
+  "categories": ["entertainment", "video", "utilities"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Live TV",
+      "short_name": "Live TV",
+      "url": "/live",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Filme & VOD",
+      "short_name": "Filme",
+      "url": "/movies",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Ghid TV EPG",
+      "short_name": "EPG",
+      "url": "/epg",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Addon TV",
+      "short_name": "Addon TV",
+      "url": "/addons",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    }
+  ]
+}
