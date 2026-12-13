@@ -776,6 +776,71 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <div className={`flex-1 min-w-0 flex flex-col ${isLiveRoute ? 'min-h-0 overflow-hidden' : ''}`}>
             {children}
           </div>
+
+          {/* SITE FOOTER WITH BIDIRECTIONAL ENTITY GRAPH (rel="me") */}
+          {!isLiveRoute && (
+            <footer className="border-t border-white/10 bg-[var(--bg-panel)]/60 px-4 sm:px-6 pt-4 pb-20 md:pb-5 text-xs text-[var(--text-secondary)]">
+              <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {branding.appName || 'SilTV'}
+                  </span>
+                  <Link to="/about" className="hover:text-[#38BDF8] transition-colors">
+                    Despre
+                  </Link>
+                  <Link to="/terms" className="hover:text-[#38BDF8] transition-colors">
+                    Termeni
+                  </Link>
+                  <Link to="/privacy" className="hover:text-[#38BDF8] transition-colors">
+                    Confidențialitate
+                  </Link>
+                  <a href="/llms.txt" className="hover:text-[#38BDF8] transition-colors">
+                    llms.txt
+                  </a>
+                  <a href="/rss.xml" className="hover:text-[#38BDF8] transition-colors">
+                    RSS
+                  </a>
+                  <a href="/sitemap.xml" className="hover:text-[#38BDF8] transition-colors">
+                    Sitemap
+                  </a>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <a
+                    href="https://github.com/blgtsc1/siltv"
+                    target="_blank"
+                    rel="me noopener noreferrer"
+                    className="hover:text-[#38BDF8] transition-colors"
+                  >
+                    GitHub
+                  </a>
+                  <a
+                    href="https://huggingface.co/siltv"
+                    target="_blank"
+                    rel="me noopener noreferrer"
+                    className="hover:text-[#38BDF8] transition-colors"
+                  >
+                    Hugging Face
+                  </a>
+                  <a
+                    href="https://huggingface.co/spaces/siltv/siltv"
+                    target="_blank"
+                    rel="me noopener noreferrer"
+                    className="hover:text-[#38BDF8] transition-colors"
+                  >
+                    HF Space
+                  </a>
+                  <a
+                    href="https://deepwiki.com/blgtsc1/siltv"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-[#38BDF8] transition-colors"
+                  >
+                    DeepWiki
+                  </a>
+                </div>
+              </div>
+            </footer>
+          )}
         </div>
 
         {/* MOBILE SLIDE-OUT DRAWER (< md) */}

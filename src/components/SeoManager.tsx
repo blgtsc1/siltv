@@ -171,6 +171,14 @@ const ROUTE_SEO: Array<{ match: (path: string) => boolean; meta: RouteSeoMeta }>
 
 const FIRESTORE_SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
+const SILTV_SAME_AS = [
+  'https://github.com/blgtsc1/siltv',
+  'https://huggingface.co/siltv',
+  'https://huggingface.co/spaces/siltv/siltv',
+  'https://huggingface.co/blgtsc1',
+  'https://deepwiki.com/blgtsc1/siltv',
+];
+
 function isSafeHttpUrl(raw?: string): string | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
@@ -321,6 +329,7 @@ function buildMovieJsonLd(
       '@type': 'Organization',
       name: appName,
       url: origin,
+      sameAs: SILTV_SAME_AS,
     },
   };
 
@@ -425,6 +434,7 @@ function buildSeriesJsonLd(
       '@type': 'Organization',
       name: appName,
       url: origin,
+      sameAs: SILTV_SAME_AS,
     },
   };
 
@@ -1140,13 +1150,27 @@ export const SeoManager: React.FC = () => {
     } else {
       upsertDynamicJsonLd({
         '@context': 'https://schema.org',
-        '@type': 'WebApplication',
-        name: appName,
-        url: canonicalUrl,
-        applicationCategory: 'MultimediaApplication',
-        operatingSystem: 'Web, Samsung Tizen Smart TV, Android TV, Android, iOS',
-        inLanguage: 'ro-RO',
-        description,
+        '@graph': [
+          {
+            '@type': 'WebApplication',
+            '@id': `${origin}/#webapp`,
+            name: appName,
+            url: canonicalUrl,
+            applicationCategory: 'MultimediaApplication',
+            operatingSystem: 'Web, Samsung Tizen Smart TV, Android TV, Android, iOS',
+            inLanguage: 'ro-RO',
+            description,
+            sameAs: SILTV_SAME_AS,
+          },
+          {
+            '@type': 'Organization',
+            '@id': `${origin}/#organization`,
+            name: appName,
+            url: `${origin}/`,
+            logo: defaultOgImage,
+            sameAs: SILTV_SAME_AS,
+          },
+        ],
       });
     }
   }, [
