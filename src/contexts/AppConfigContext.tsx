@@ -151,7 +151,39 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         (snap) => {
           if (snap.exists()) {
             const data = snap.data() as Partial<BrandingConfig>;
-            setBranding({ ...DEFAULT_BRANDING, ...data });
+            const rawMenuOrder = (
+              Array.isArray(data.menuOrder) && data.menuOrder.length > 0
+                ? [...data.menuOrder]
+                : [...DEFAULT_BRANDING.menuOrder]
+            ).filter((k) => k !== 'series');
+            if (!rawMenuOrder.includes('cartoons')) {
+              const moviesIdx = rawMenuOrder.indexOf('movies');
+              if (moviesIdx >= 0) {
+                rawMenuOrder.splice(moviesIdx + 1, 0, 'cartoons');
+              } else {
+                rawMenuOrder.push('cartoons');
+              }
+            }
+            const mergedLabels: Record<string, string> = {
+              ...DEFAULT_BRANDING.menuLabels,
+              ...(data.menuLabels || {}),
+            };
+            delete mergedLabels.series;
+            if (
+              !mergedLabels.movies ||
+              /^filme(\s*(&|si|și)\s*desene)?$/i.test(String(mergedLabels.movies).trim())
+            ) {
+              mergedLabels.movies = 'Filme Online';
+            }
+            if (!mergedLabels.cartoons || !String(mergedLabels.cartoons).trim()) {
+              mergedLabels.cartoons = 'Desene';
+            }
+            setBranding({
+              ...DEFAULT_BRANDING,
+              ...data,
+              menuOrder: rawMenuOrder,
+              menuLabels: mergedLabels,
+            });
             setLogoVersion(extractTimestampMs(data.updatedAt));
           } else {
             setBranding(DEFAULT_BRANDING);
@@ -512,38 +544,69 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return (key: string, fallback?: string) => dict[key] || DEFAULT_TEXTS.strings.ro[key] || fallback || key;
   }, [texts]);
 
+  const contextValue = useMemo<AppConfigContextValue>(
+    () => ({
+      branding,
+      contactConfig,
+      donationsConfig,
+      headerConfig,
+      themeConfig,
+      seasonalConfig,
+      texts,
+      authPublic,
+      features,
+      limits,
+      paymentsConfig,
+      pages,
+      defaultChannels,
+      defaultCategories,
+      defaultEpgSources,
+      defaultMovies,
+      defaultSeries,
+      logoSrc,
+      firestoreWinterMode,
+      localThemePreference,
+      activeTheme,
+      setLocalThemePreference,
+      toggleQuickTheme,
+      updateFirestoreWinterMode,
+      savePaymentsConfig,
+      t,
+      configReady,
+    }),
+    [
+      branding,
+      contactConfig,
+      donationsConfig,
+      headerConfig,
+      themeConfig,
+      seasonalConfig,
+      texts,
+      authPublic,
+      features,
+      limits,
+      paymentsConfig,
+      pages,
+      defaultChannels,
+      defaultCategories,
+      defaultEpgSources,
+      defaultMovies,
+      defaultSeries,
+      logoSrc,
+      firestoreWinterMode,
+      localThemePreference,
+      activeTheme,
+      setLocalThemePreference,
+      toggleQuickTheme,
+      updateFirestoreWinterMode,
+      savePaymentsConfig,
+      t,
+      configReady,
+    ]
+  );
+
   return (
-    <AppConfigContext.Provider
-      value={{
-        branding,
-        contactConfig,
-        donationsConfig,
-        headerConfig,
-        themeConfig,
-        seasonalConfig,
-        texts,
-        authPublic,
-        features,
-        limits,
-        paymentsConfig,
-        pages,
-        defaultChannels,
-        defaultCategories,
-        defaultEpgSources,
-        defaultMovies,
-        defaultSeries,
-        logoSrc,
-        firestoreWinterMode,
-        localThemePreference,
-        activeTheme,
-        setLocalThemePreference,
-        toggleQuickTheme,
-        updateFirestoreWinterMode,
-        savePaymentsConfig,
-        t,
-        configReady,
-      }}
-    >
+    <AppConfigContext.Provider value={contextValue}>
       {children}
     </AppConfigContext.Provider>
   );

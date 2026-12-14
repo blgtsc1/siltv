@@ -499,6 +499,13 @@ const analyticsRateMap = new Map(); // ip -> number[]
 
 function checkRateLimit(map, key, maxPerWindow, windowMs) {
   const now = Date.now();
+  if (map.size > 2000) {
+    for (const [k, timestamps] of map) {
+      if (!timestamps.length || now - timestamps[timestamps.length - 1] >= windowMs) {
+        map.delete(k);
+      }
+    }
+  }
   const list = (map.get(key) || []).filter((t) => now - t < windowMs);
   if (list.length >= maxPerWindow) {
     map.set(key, list);
@@ -773,11 +780,23 @@ async function validateSafeUrl(rawUrl, limitsCfg = {}) {
 
 async function fetchWithSafeRedirects(startUrl, options, limitsCfg, maxRedirects = 5) {
   let currentUrl = startUrl;
+  const externalSignal = options?.signal || null;
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (externalSignal?.aborted) {
+      throw Object.assign(new Error('Cerere întreruptă de client.'), { name: 'AbortError' });
+    }
     await validateSafeUrl(currentUrl, limitsCfg);
     const controller = new AbortController();
     const timeoutMs = Number(limitsCfg.proxyTimeoutMs || 15000);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        throw Object.assign(new Error('Cerere întreruptă de client.'), { name: 'AbortError' });
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       const res = await fetch(currentUrl, {
         ...options,
@@ -787,12 +806,16 @@ async function fetchWithSafeRedirects(startUrl, options, limitsCfg, maxRedirects
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         const location = res.headers.get('location');
         if (!location) return { res, finalUrl: currentUrl };
+        res.body?.cancel().catch(() => {});
         currentUrl = new URL(location, currentUrl).toString();
         continue;
       }
       return { res, finalUrl: currentUrl };
     } finally {
       clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
   throw new Error('Prea multe redirecturi (maxim 5).');
@@ -801,6 +824,7 @@ async function fetchWithSafeRedirects(startUrl, options, limitsCfg, maxRedirects
 // --- Short-lived DNS, Google Certs & Token Verification Caches ---
 const dnsValidationCache = new Map(); // hostname -> { entries, expiresAt }
 const verifiedTokenCache = new Map(); // sha256(token) -> { decoded, isAdmin, expiresAt }
+const invalidTokenCache = new Map(); // sha256(token) -> { message, expiresAt }
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 let googleCertsCache = { certs: null, fetchedAt: 0, expiresAt: 0 };
@@ -903,9 +927,14 @@ async function verifyFirebaseIdToken(token) {
   if (cached && now < cached.expiresAt) {
     return cached.decoded;
   }
+  const negCached = invalidTokenCache.get(cacheKey);
+  if (negCached && now < negCached.expiresAt) {
+    throw new Error(negCached.message || 'Token invalid sau expirat.');
+  }
 
   let decoded = null;
   let primaryErr = null;
+  let isExpiredJwt = false;
 
   // Layer 1: Firebase Admin SDK verification
   if (adminApp) {
@@ -922,12 +951,13 @@ async function verifyFirebaseIdToken(token) {
     try {
       decoded = await verifyFirebaseJwtWithGoogleCerts(token);
     } catch (certErr) {
+      if (certErr?.message === 'Token expirat.') isExpiredJwt = true;
       if (!primaryErr) primaryErr = certErr;
     }
   }
 
-  // Layer 3: Fallback verification via Google Identity Toolkit REST API
-  if (!decoded) {
+  // Layer 3: Fallback verification via Google Identity Toolkit REST API (skip if JWT is already expired)
+  if (!decoded && !isExpiredJwt) {
     const apiKeys = Array.from(
       new Set([FIREBASE_WEB_API_KEY, appletConfig.apiKey].filter(Boolean))
     );
@@ -971,11 +1001,14 @@ async function verifyFirebaseIdToken(token) {
   }
 
   if (!decoded) {
+    const errMsg = primaryErr?.message || 'Token invalid.';
+    if (invalidTokenCache.size > 500) invalidTokenCache.clear();
+    invalidTokenCache.set(cacheKey, { message: errMsg, expiresAt: now + 60_000 });
     throw primaryErr || new Error('Token invalid.');
   }
 
   const tokenExpMs = decoded.exp ? Number(decoded.exp) * 1000 : now + 180_000;
-  const cacheExp = Math.min(tokenExpMs - 10_000, now + 180_000);
+  const cacheExp = Math.min(tokenExpMs - 10_000, now + 30 * 60_000);
   if (cacheExp > now) {
     if (verifiedTokenCache.size > 500) verifiedTokenCache.clear();
     verifiedTokenCache.set(cacheKey, { decoded, isAdmin: undefined, expiresAt: cacheExp });
@@ -1142,11 +1175,11 @@ async function requirePlayerAccess(req, res, next) {
       req.isAdminUser = await isCallerAdmin(req);
       req.rateKey = decoded.uid;
       metrics.activeUsersMap.set(decoded.uid, now);
-      const tokenExpMs = decoded.exp ? decoded.exp * 1000 : now + 5 * 60_000;
+      const tokenExpMs = decoded.exp ? decoded.exp * 1000 : now + 30 * 60_000;
       _proxyAuthCache.set(token, {
         decoded,
         isAdmin: req.isAdminUser,
-        exp: Math.min(now + 5 * 60_000, tokenExpMs),
+        exp: Math.min(now + 30 * 60_000, Math.max(now + 30_000, tokenExpMs - 10_000)),
       });
       if (_proxyAuthCache.size > 2000) {
         for (const [k, v] of _proxyAuthCache) if (v.exp <= now) _proxyAuthCache.delete(k);
@@ -1538,8 +1571,25 @@ const handleProxyRequest = async (req, res) => {
     return res.status(400).json({ error: 'Parametrul url lipsește.' });
   }
 
+  const clientAbort = new AbortController();
+  let activeNodeStream = null;
+  let activeUpstreamBody = null;
+  const cleanupClientDisconnect = () => {
+    if (!res.writableEnded) {
+      clientAbort.abort();
+      if (activeNodeStream && !activeNodeStream.destroyed) {
+        activeNodeStream.destroy();
+      }
+      if (activeUpstreamBody && typeof activeUpstreamBody.cancel === 'function') {
+        activeUpstreamBody.cancel().catch(() => {});
+      }
+    }
+  };
+  res.on('close', cleanupClientDisconnect);
+
   try {
     const { limits, features } = await getServerConfigs(req.idToken);
+    if (clientAbort.signal.aborted) return;
     if (features.maintenanceMode && !req.isAdminUser) {
       return res.status(503).json({ error: features.maintenanceMessage || 'Server în mentenanță.' });
     }
@@ -1565,20 +1615,27 @@ const handleProxyRequest = async (req, res) => {
 
     const { res: upstream, finalUrl } = await fetchWithSafeRedirects(
       targetUrl,
-      { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: reqHeaders },
+      { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: reqHeaders, signal: clientAbort.signal },
       limits
     );
+
+    if (clientAbort.signal.aborted) {
+      upstream.body?.cancel().catch(() => {});
+      return;
+    }
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Content-Type, Accept-Ranges');
 
     if (!upstream.ok && upstream.status !== 206) {
+      upstream.body?.cancel().catch(() => {});
       metrics.proxyErrorsTotal++;
       return res.status(upstream.status).json({ error: `Sursa a răspuns cu codul HTTP ${upstream.status}.` });
     }
 
     const contentType = (upstream.headers.get('content-type') || 'application/octet-stream').toLowerCase();
     if (req.method === 'HEAD') {
+      upstream.body?.cancel().catch(() => {});
       res.status(upstream.status);
       res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
       for (const h of ['content-range', 'accept-ranges', 'content-length']) {
@@ -1595,6 +1652,7 @@ const handleProxyRequest = async (req, res) => {
     if (isHlsManifest) {
       const maxManifestBytes = 5 * 1024 * 1024;
       const buf = Buffer.from(await upstream.arrayBuffer());
+      if (clientAbort.signal.aborted) return;
       if (buf.length > maxManifestBytes) {
         return res.status(413).json({ error: 'Manifestul HLS depășește dimensiunea permisă.' });
       }
@@ -1623,20 +1681,19 @@ const handleProxyRequest = async (req, res) => {
       return res.end();
     }
 
+    activeUpstreamBody = upstream.body;
+
     if (isVideoOrBinary) {
       // Disable reverse-proxy (Nginx) buffering so live streams start immediately
       res.setHeader('X-Accel-Buffering', 'no');
       res.setHeader('Cache-Control', 'no-store');
+      res.flushHeaders();
       // Stream directly without buffering in memory
       const nodeStream = Readable.fromWeb(upstream.body);
-      req.on('close', () => {
-        if (!res.writableEnded) {
-          nodeStream.destroy();
-        }
-      });
+      activeNodeStream = nodeStream;
       nodeStream.on('error', () => {
         if (!res.headersSent) res.status(502).end();
-        else res.end();
+        else if (!res.writableEnded) res.end();
       });
       return nodeStream.pipe(res);
     }
@@ -1645,6 +1702,7 @@ const handleProxyRequest = async (req, res) => {
     const maxNonVideoBytes = Number(limits.proxyMaxBytes || 25 * 1024 * 1024);
     let receivedBytes = 0;
     const nodeStream = Readable.fromWeb(upstream.body);
+    activeNodeStream = nodeStream;
     nodeStream.on('data', (chunk) => {
       receivedBytes += chunk.length;
       if (receivedBytes > maxNonVideoBytes) {
@@ -1660,9 +1718,17 @@ const handleProxyRequest = async (req, res) => {
     });
     return nodeStream.pipe(res);
   } catch (err) {
+    if (clientAbort.signal.aborted || err?.name === 'AbortError') {
+      if (!res.writableEnded) res.end();
+      return;
+    }
     metrics.proxyErrorsTotal++;
     const safeUrl = redactUrl(targetUrl);
     console.error('Proxy error:', err.message, 'url=', safeUrl);
+    if (res.headersSent) {
+      if (!res.writableEnded) res.destroy();
+      return;
+    }
     const status = err.message.includes('SSRF') || err.message.includes('blocat') ? 403 : 502;
     return res.status(status).json({ error: err.message || 'Eroare la accesarea sursei prin proxy.' });
   }
@@ -2363,10 +2429,17 @@ async function handleYoutubeStreamRequest(req, res) {
   }
 
   const controller = new AbortController();
-  req.on('close', () => controller.abort());
+  let upstreamRef = null;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      controller.abort();
+      if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
+    }
+  });
 
   try {
     const data = await resolveYoutubeStreams(videoId, req.query.refresh === '1');
+    if (controller.signal.aborted) return;
 
     if (!isMp4Req && (data.mode === 'hls-native' || data.mode === 'hls-fmp4')) {
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -2386,6 +2459,7 @@ async function handleYoutubeStreamRequest(req, res) {
       headers,
       signal: controller.signal,
     });
+    upstreamRef = upstream;
     const code = upstream.statusCode || 502;
     if (code !== 200 && code !== 206) {
       upstream.resume();
@@ -2401,6 +2475,7 @@ async function handleYoutubeStreamRequest(req, res) {
       upstream.resume();
       return res.end();
     }
+    res.flushHeaders();
     upstream.on('error', () => {
       if (!res.headersSent) res.status(502).end();
       else res.destroy();
@@ -2516,9 +2591,11 @@ async function handleYoutubeRangeRequest(req, res) {
 
   const controller = new AbortController();
   let upstreamRef = null;
-  req.on('close', () => {
-    controller.abort();
-    if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      controller.abort();
+      if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
+    }
   });
 
   try {
@@ -2542,6 +2619,7 @@ async function handleYoutubeRangeRequest(req, res) {
       upstream.resume();
       return res.end();
     }
+    res.flushHeaders();
     upstream.on('error', () => {
       if (!res.headersSent) res.status(502).end();
       else res.destroy();
@@ -2562,9 +2640,11 @@ async function handleYoutubeAssetRequest(req, res) {
 
   const controller = new AbortController();
   let upstreamRef = null;
-  req.on('close', () => {
-    controller.abort();
-    if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      controller.abort();
+      if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
+    }
   });
 
   try {
@@ -2608,6 +2688,7 @@ async function handleYoutubeAssetRequest(req, res) {
       upstream.resume();
       return res.end();
     }
+    res.flushHeaders();
     upstream.on('error', () => {
       if (!res.headersSent) res.status(502).end();
       else res.destroy();
@@ -2643,28 +2724,53 @@ try {
   // Directory may already exist
 }
 
+let subMapCache = null;
+
 function readSubMap() {
+  if (subMapCache) return subMapCache;
   try {
     if (_ytFs.existsSync(SUBTITLES_MAP_FILE)) {
       const parsed = JSON.parse(_ytFs.readFileSync(SUBTITLES_MAP_FILE, 'utf8'));
-      return { byId: parsed.byId || {}, byUrl: parsed.byUrl || {} };
+      subMapCache = { byId: parsed.byId || {}, byUrl: parsed.byUrl || {} };
+      return subMapCache;
     }
   } catch {
     // Fallback to empty subtitle map
   }
-  return { byId: {}, byUrl: {} };
+  subMapCache = { byId: {}, byUrl: {} };
+  return subMapCache;
 }
 
 function writeSubMap(map) {
-  _ytFs.writeFileSync(SUBTITLES_MAP_FILE, JSON.stringify(map, null, 2), 'utf8');
+  subMapCache = { byId: map.byId || {}, byUrl: map.byUrl || {} };
+  _ytFs.writeFileSync(SUBTITLES_MAP_FILE, JSON.stringify(subMapCache, null, 2), 'utf8');
 }
 
 function normSubMovieId(id) {
-  return String(id || '').trim().replace(/^defm_/, '');
+  return String(id || '')
+    .trim()
+    .replace(/^defm_/, '')
+    .replace(/__.*$/, '');
 }
 
 function normSubMovieUrl(u) {
   return String(u || '').trim();
+}
+
+function lookupSubByUrl(byUrl, rawUrl) {
+  const clean = normSubMovieUrl(rawUrl);
+  if (!clean) return '';
+  if (byUrl[clean]) return byUrl[clean];
+  const noSlash = clean.replace(/\/+$/, '');
+  if (noSlash && byUrl[noSlash]) return byUrl[noSlash];
+  if (clean.startsWith('http://')) {
+    const httpsVer = 'https://' + clean.slice(7);
+    if (byUrl[httpsVer]) return byUrl[httpsVer];
+  } else if (clean.startsWith('https://')) {
+    const httpVer = 'http://' + clean.slice(8);
+    if (byUrl[httpVer]) return byUrl[httpVer];
+  }
+  return '';
 }
 
 function srtToCleanVttServer(rawText) {
@@ -2728,8 +2834,13 @@ app.get('/api/subtitles/lookup', (req, res) => {
   }
   const mid = normSubMovieId(req.query.movieId);
   const murl = normSubMovieUrl(req.query.url);
+  const altUrl = normSubMovieUrl(req.query.altUrl);
   const map = readSubMap();
-  const found = (mid && map.byId[mid]) || (murl && map.byUrl[murl]) || '';
+  const found =
+    (mid && map.byId[mid]) ||
+    lookupSubByUrl(map.byUrl, murl) ||
+    lookupSubByUrl(map.byUrl, altUrl) ||
+    '';
   res.setHeader('Cache-Control', 'no-store');
   return res.status(200).json({ url: found });
 });

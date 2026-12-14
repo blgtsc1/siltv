@@ -3,7 +3,6 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
   Calendar,
-  Clapperboard,
   CreditCard,
   Film,
   Heart,
@@ -21,6 +20,7 @@ import {
   Settings,
   Shield,
   Snowflake,
+  Sparkles,
   Star,
   Trophy,
   Tv,
@@ -174,16 +174,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     {
       key: 'movies',
       to: '/movies',
-      label: labels.movies === 'Filme' || !labels.movies ? 'Filme' : labels.movies,
+      label:
+        !labels.movies ||
+        /^filme(\s*(&|si|și)\s*desene)?$/i.test(String(labels.movies).trim())
+          ? 'Filme Online'
+          : labels.movies,
       icon: Film,
       visible: features.movies && !hiddenSet.has('movies'),
     },
     {
-      key: 'series',
-      to: '/series',
-      label: labels.series || 'Seriale',
-      icon: Clapperboard,
-      visible: features.series && !hiddenSet.has('series'),
+      key: 'cartoons',
+      to: '/desene',
+      label: labels.cartoons || 'Desene',
+      icon: Sparkles,
+      visible: features.movies && !hiddenSet.has('cartoons'),
     },
     {
       key: 'epg',
@@ -252,6 +256,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     { key: 'home', to: '/', label: 'Acasă', icon: Home, show: true },
     { key: 'live', to: '/live', label: 'Live TV', icon: Tv, show: features.liveTv },
     { key: 'movies', to: '/movies', label: 'Filme', icon: Film, show: features.movies },
+    { key: 'cartoons', to: '/desene', label: 'Desene', icon: Sparkles, show: features.movies },
     { key: 'epg', to: '/epg', label: 'Ghid', icon: Calendar, show: features.epg },
     { key: 'favorites', to: '/favorites', label: 'Favorite', icon: Star, show: true },
   ].filter((item) => item.show);
@@ -329,7 +334,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <div data-sidebar-quick-search="1" className="px-2.5 pt-2.5 pb-1 shrink-0">
             <Link
               to="/search"
-              title="Caută canale, filme sau seriale (Ctrl+K)"
+              title="Caută canale, filme sau desene (Ctrl+K)"
               className={`w-full h-9 rounded-xl bg-[var(--bg-card)] border border-white/10 hover:border-[#38BDF8]/50 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center transition-colors ${
                 collapsed ? 'justify-center px-0' : 'justify-between px-2.5 gap-2'
               }`}
@@ -719,7 +724,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     setMobileSearchOpen((v) => !v);
                     setMobileMenuOpen(false);
                   }}
-                  aria-label={mobileSearchOpen ? 'Închide căutarea' : 'Caută canale, filme sau seriale'}
+                  aria-label={mobileSearchOpen ? 'Închide căutarea' : 'Caută canale, filme sau desene'}
                   aria-expanded={mobileSearchOpen}
                   className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border transition-colors ${
                     mobileSearchOpen
@@ -757,8 +762,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Caută canale, filme sau seriale..."
-                    aria-label="Caută canale, filme sau seriale"
+                    placeholder="Caută canale, filme sau desene..."
+                    aria-label="Caută canale, filme sau desene"
                     className="w-full h-11 pl-10 pr-3 rounded-xl bg-[var(--bg-card)] border border-white/10 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[#38BDF8]"
                   />
                 </div>

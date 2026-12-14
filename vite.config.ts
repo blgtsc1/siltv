@@ -39,8 +39,13 @@ export default defineConfig({
               priority: 25,
             },
             {
-              name: 'vendor-player',
-              test: /[\\/]node_modules[\\/](hls\.js|mpegts\.js)[\\/]/,
+              name: 'vendor-hls',
+              test: /[\\/]node_modules[\\/]hls\.js[\\/]/,
+              priority: 21,
+            },
+            {
+              name: 'vendor-mpegts',
+              test: /[\\/]node_modules[\\/]mpegts\.js[\\/]/,
               priority: 20,
             },
             {

@@ -3,13 +3,13 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   Calendar,
-  Clapperboard,
   Clock,
   Film,
   FolderOpen,
   History,
   Radio,
   Search,
+  Sparkles,
   Star,
   TrendingUp,
   Trophy,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Header } from '@/components/Header';
 import { isDigiSportChannel } from '@/lib/channelCatalog';
+import { isCartoonCategory } from '@/lib/vodCatalog';
 import { useMedia } from '@/contexts/MediaContext';
 import { parseChannelDisplay } from '@/lib/channelDisplay';
 import {
@@ -25,7 +26,6 @@ import {
   filterDynamicSuggestions,
   normalizeSearchText,
   type DynamicCategoryItem,
-  type SearchMediaScope,
   type TrendingTermItem,
 } from '@/lib/searchSuggestions';
 
@@ -84,8 +84,8 @@ function getCategoryDirectRoute(cat: DynamicCategoryItem): string {
     if (cat.normalizedName === 'sport') return '/sport';
     return `/live?genre=${encodeURIComponent(cat.name)}`;
   }
-  if (cat.primaryScope === 'movies') return '/movies';
-  return '/series';
+  if (isCartoonCategory(cat.name)) return '/desene';
+  return '/movies';
 }
 
 function formatCategoryBreakdown(cat: DynamicCategoryItem): string {
@@ -94,10 +94,7 @@ function formatCategoryBreakdown(cat: DynamicCategoryItem): string {
     parts.push(`${cat.channelsCount} ${cat.channelsCount === 1 ? 'canal' : 'canale'}`);
   }
   if (cat.moviesCount > 0) {
-    parts.push(`${cat.moviesCount} ${cat.moviesCount === 1 ? 'film' : 'filme'}`);
-  }
-  if (cat.seriesCount > 0) {
-    parts.push(`${cat.seriesCount} ${cat.seriesCount === 1 ? 'serial' : 'seriale'}`);
+    parts.push(`${cat.moviesCount} ${cat.moviesCount === 1 ? 'titlu' : 'titluri'}`);
   }
   return parts.join(' · ');
 }
@@ -110,7 +107,7 @@ function renderTermKindIcon(kind: TrendingTermItem['kind']) {
     case 'movie':
       return <Film className="w-3.5 h-3.5 text-amber-300 shrink-0" />;
     case 'series':
-      return <Clapperboard className="w-3.5 h-3.5 text-emerald-300 shrink-0" />;
+      return <Sparkles className="w-3.5 h-3.5 text-emerald-300 shrink-0" />;
     case 'epg':
       return <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
     case 'genre':
@@ -124,7 +121,6 @@ export const SearchPage: React.FC = () => {
   const {
     channels,
     movies,
-    series,
     favorites,
     watchProgress,
     getCurrentAndNextPrograms,
@@ -133,7 +129,7 @@ export const SearchPage: React.FC = () => {
   const q = params.get('q') || '';
   const selectedCategory = params.get('cat') || '';
 
-  const [scope, setScope] = useState<SearchMediaScope>('all');
+  const [scope, setScope] = useState<'all' | 'live' | 'movies' | 'cartoons'>('all');
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
@@ -189,12 +185,21 @@ export const SearchPage: React.FC = () => {
       buildLibrarySearchIndex({
         channels,
         movies,
-        series,
+        series: [],
         favorites,
         watchProgress,
         getCurrentAndNextPrograms,
       }),
-    [channels, movies, series, favorites, watchProgress, getCurrentAndNextPrograms]
+    [channels, movies, favorites, watchProgress, getCurrentAndNextPrograms]
+  );
+
+  const onlineMoviesCount = useMemo(
+    () => movies.filter((m) => !isCartoonCategory(m.group)).length,
+    [movies]
+  );
+  const cartoonsCount = useMemo(
+    () => movies.filter((m) => isCartoonCategory(m.group)).length,
+    [movies]
   );
 
   // Dynamically filter trending terms & categories as user begins typing
@@ -249,13 +254,13 @@ export const SearchPage: React.FC = () => {
     }
   };
 
-  // Multi-field, diacritic-insensitive live search across channels, movies, series & EPG
+  // Multi-field, diacritic-insensitive live search across channels, online movies, cartoons & EPG
   const results = useMemo(() => {
     const normQuery = normalizeSearchText(q);
     const normCat = normalizeSearchText(selectedCategory);
 
     if (!normQuery && !normCat) {
-      return { ch: [], mov: [], ser: [] };
+      return { ch: [], mov: [], cart: [] };
     }
 
     const tokens = normQuery ? normQuery.split(' ').filter(Boolean) : [];
@@ -274,40 +279,26 @@ export const SearchPage: React.FC = () => {
       })
       .slice(0, 36);
 
-    const mov = movies
-      .filter((m) => {
-        if (normCat) {
-          const catMatch =
-            normalizeSearchText(m.group) === normCat ||
-            normalizeSearchText(m.genre || '').includes(normCat);
-          if (!catMatch) return false;
-        }
-        if (tokens.length === 0) return true;
-        return matchesQuery(
-          `${m.title} ${m.group} ${m.genre || ''} ${m.year || ''} ${m.cast || ''} ${m.director || ''}`
-        );
-      })
-      .slice(0, 36);
+    const matchedVod = movies.filter((m) => {
+      if (normCat) {
+        const catMatch =
+          normalizeSearchText(m.group) === normCat ||
+          normalizeSearchText(m.genre || '').includes(normCat);
+        if (!catMatch) return false;
+      }
+      if (tokens.length === 0) return true;
+      return matchesQuery(
+        `${m.title} ${m.group} ${m.genre || ''} ${m.year || ''} ${m.cast || ''} ${m.director || ''}`
+      );
+    });
 
-    const ser = series
-      .filter((s) => {
-        if (normCat) {
-          const catMatch =
-            normalizeSearchText(s.group) === normCat ||
-            normalizeSearchText(s.genre || '').includes(normCat);
-          if (!catMatch) return false;
-        }
-        if (tokens.length === 0) return true;
-        return matchesQuery(
-          `${s.title} ${s.group} ${s.genre || ''} ${s.year || ''} ${s.cast || ''}`
-        );
-      })
-      .slice(0, 36);
+    const mov = matchedVod.filter((m) => !isCartoonCategory(m.group)).slice(0, 36);
+    const cart = matchedVod.filter((m) => isCartoonCategory(m.group)).slice(0, 36);
 
-    return { ch, mov, ser };
-  }, [q, selectedCategory, channels, movies, series, getCurrentAndNextPrograms]);
+    return { ch, mov, cart };
+  }, [q, selectedCategory, channels, movies, getCurrentAndNextPrograms]);
 
-  const totalMatches = results.ch.length + results.mov.length + results.ser.length;
+  const totalMatches = results.ch.length + results.mov.length + results.cart.length;
   const hasActiveSearch = Boolean(q.trim() || selectedCategory);
   const isTypingQuery = q.trim().length > 0;
   const showTypingSuggestions =
@@ -337,8 +328,8 @@ export const SearchPage: React.FC = () => {
             </h1>
             <p className="text-xs sm:text-sm text-[#94A3B8] tabular-nums">
               {channels.length.toLocaleString('ro-RO')} canale Live TV ·{' '}
-              {movies.length.toLocaleString('ro-RO')} filme ·{' '}
-              {series.length.toLocaleString('ro-RO')} seriale
+              {onlineMoviesCount.toLocaleString('ro-RO')} filme online ·{' '}
+              {cartoonsCount.toLocaleString('ro-RO')} desene
             </p>
           </div>
 
@@ -372,8 +363,8 @@ export const SearchPage: React.FC = () => {
                 updateUrlParams(e.target.value, selectedCategory);
                 setSuggestionsOpen(true);
               }}
-              placeholder="Caută canale, emisiuni live, filme, seriale sau categorii (ex: Digi Sport, Știri, Acțiune)..."
-              aria-label="Caută canale, filme, seriale sau categorii"
+              placeholder="Caută canale, emisiuni live, filme online, desene sau categorii (ex: Digi Sport, Știri, Acțiune)..."
+              aria-label="Caută canale, filme online, desene sau categorii"
               aria-expanded={showTypingSuggestions}
               aria-autocomplete="list"
               className="w-full h-12 sm:h-13 pl-12 pr-12 rounded-2xl bg-[#0D111A] border border-white/15 focus:border-[#38BDF8] text-sm sm:text-base text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none transition-colors"
@@ -689,8 +680,8 @@ export const SearchPage: React.FC = () => {
                   [
                     { id: 'all', label: 'Toate', count: totalMatches },
                     { id: 'live', label: 'Live TV', count: results.ch.length },
-                    { id: 'movies', label: 'Filme', count: results.mov.length },
-                    { id: 'series', label: 'Seriale', count: results.ser.length },
+                    { id: 'movies', label: 'Filme Online', count: results.mov.length },
+                    { id: 'cartoons', label: 'Desene', count: results.cart.length },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -832,7 +823,7 @@ export const SearchPage: React.FC = () => {
                 {(scope === 'all' || scope === 'movies') && results.mov.length > 0 && (
                   <section className="space-y-3">
                     <h2 className="text-base font-semibold text-[#F1F5F9] tabular-nums">
-                      Filme ({results.mov.length})
+                      Filme Online ({results.mov.length})
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       {results.mov.map((m) => (
@@ -879,54 +870,53 @@ export const SearchPage: React.FC = () => {
                   </section>
                 )}
 
-                {/* Series Results */}
-                {(scope === 'all' || scope === 'series') && results.ser.length > 0 && (
+                {/* Cartoons Results */}
+                {(scope === 'all' || scope === 'cartoons') && results.cart.length > 0 && (
                   <section className="space-y-3">
                     <h2 className="text-base font-semibold text-[#F1F5F9] tabular-nums">
-                      Seriale ({results.ser.length})
+                      Desene ({results.cart.length})
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {results.ser.map((s) => {
-                        const seasonCount = Object.keys(s.seasons || {}).length;
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => {
-                              if (q.trim()) recordRecentSearch(q);
-                              navigate(`/series/${encodeURIComponent(s.id)}`);
-                            }}
-                            className="p-3.5 rounded-xl bg-[#0D111A] border border-white/10 hover:border-[#38BDF8]/50 text-left flex items-center gap-3 transition-colors"
-                          >
-                            <div className="w-11 h-14 rounded-lg bg-[#111622] border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
-                              {s.poster && !failedThumbs[s.id] ? (
-                                <img
-                                  src={s.poster}
-                                  alt={s.title}
-                                  loading="lazy"
-                                  referrerPolicy="strict-origin-when-cross-origin"
-                                  onError={() => markThumbFailed(s.id)}
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <Clapperboard className="w-4 h-4 text-[#64748B]" />
+                      {results.cart.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            if (q.trim()) recordRecentSearch(q);
+                            navigate(`/movies/${encodeURIComponent(m.id)}`);
+                          }}
+                          className="p-3.5 rounded-xl bg-[#0D111A] border border-white/10 hover:border-[#38BDF8]/50 text-left flex items-center gap-3 transition-colors"
+                        >
+                          <div className="w-11 h-14 rounded-lg bg-[#111622] border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
+                            {m.poster && !failedThumbs[m.id] ? (
+                              <img
+                                src={m.poster}
+                                alt={m.title}
+                                loading="lazy"
+                                referrerPolicy="strict-origin-when-cross-origin"
+                                onError={() => markThumbFailed(m.id)}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Sparkles className="w-4 h-4 text-[#64748B]" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-sm font-medium text-[#F1F5F9] truncate">
+                              {renderHighlightedText(m.title, q)}
+                            </div>
+                            <div className="text-xs text-[#94A3B8] truncate tabular-nums flex items-center gap-1.5">
+                              <span>{m.group || 'Desene'}</span>
+                              {m.year && <span>· {m.year}</span>}
+                              {m.rating && (
+                                <span className="inline-flex items-center gap-0.5 text-amber-300">
+                                  · <Star className="w-3 h-3 fill-current" /> {m.rating}
+                                </span>
                               )}
                             </div>
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="text-sm font-medium text-[#F1F5F9] truncate">
-                                {renderHighlightedText(s.title, q)}
-                              </div>
-                              <div className="text-xs text-[#94A3B8] truncate tabular-nums">
-                                {s.group || 'Seriale'}
-                                {seasonCount > 0
-                                  ? ` · ${seasonCount} ${seasonCount === 1 ? 'sezon' : 'sezoane'}`
-                                  : ''}
-                                {s.year ? ` · ${s.year}` : ''}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
+                          </div>
+                        </button>
+                      ))}
                     </div>
                   </section>
                 )}

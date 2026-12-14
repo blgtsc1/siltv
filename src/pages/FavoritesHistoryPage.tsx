@@ -15,9 +15,10 @@ import { Header } from '@/components/Header';
 import { useMedia } from '@/contexts/MediaContext';
 import { preserveScrollPosition } from '@/lib/scrollPreserve';
 import { parseChannelDisplay } from '@/lib/channelDisplay';
+import { isCartoonCategory } from '@/lib/vodCatalog';
 import type { MediaType, WatchlistStatus } from '@/types/siltv';
 
-type PageTab = 'watchlist' | 'live' | 'movie' | 'series' | 'history';
+type PageTab = 'watchlist' | 'live' | 'movie' | 'cartoons' | 'history';
 
 export const FavoritesHistoryPage: React.FC = () => {
   const {
@@ -37,14 +38,14 @@ export const FavoritesHistoryPage: React.FC = () => {
 
   const initialTab = (searchParams.get('tab') as PageTab) || 'watchlist';
   const [tab, setTab] = useState<PageTab>(
-    ['watchlist', 'live', 'movie', 'series', 'history'].includes(initialTab) ? initialTab : 'watchlist'
+    ['watchlist', 'live', 'movie', 'cartoons', 'history'].includes(initialTab) ? initialTab : 'watchlist'
   );
   const [statusFilter, setStatusFilter] = useState<'all' | WatchlistStatus>('all');
   const [draggedId, setDraggedId] = useState<string | null>(null);
 
   useEffect(() => {
     const param = searchParams.get('tab') as PageTab | null;
-    if (param && ['watchlist', 'live', 'movie', 'series', 'history'].includes(param)) {
+    if (param && ['watchlist', 'live', 'movie', 'cartoons', 'history'].includes(param)) {
       setTab(param);
     }
   }, [searchParams]);
@@ -54,11 +55,17 @@ export const FavoritesHistoryPage: React.FC = () => {
     setSearchParams({ tab: next }, { replace: true });
   };
 
-  const favList = favorites.filter((f) => f.mediaType === tab);
+  const favList = favorites.filter((f) => {
+    if (tab === 'live') return f.mediaType === 'live';
+    if (tab === 'movie') return f.mediaType === 'movie' && !isCartoonCategory(f.group);
+    if (tab === 'cartoons') return f.mediaType === 'movie' && isCartoonCategory(f.group);
+    return false;
+  });
 
   const filteredWatchlist = useMemo(() => {
-    if (statusFilter === 'all') return watchlist;
-    return watchlist.filter((w) => w.status === statusFilter);
+    const validWatchlist = watchlist.filter((w) => w.mediaType === 'movie');
+    if (statusFilter === 'all') return validWatchlist;
+    return validWatchlist.filter((w) => w.status === statusFilter);
   }, [watchlist, statusFilter]);
 
   const handleDrop = async (targetId: string) => {
@@ -71,7 +78,8 @@ export const FavoritesHistoryPage: React.FC = () => {
     const [moved] = reordered.splice(fromIdx, 1);
     reordered.splice(toIdx, 0, moved);
     setDraggedId(null);
-    await reorderFavorites(tab as MediaType, reordered);
+    const mediaType: MediaType = tab === 'cartoons' ? 'movie' : tab;
+    await reorderFavorites(mediaType, reordered);
   };
 
   const resolveSeriesHref = (rawItemId: string, seriesId?: string, season?: number, ep?: number) => {
@@ -90,13 +98,13 @@ export const FavoritesHistoryPage: React.FC = () => {
   const favEmptyMeta =
     tab === 'movie'
       ? {
-          title: 'Nu ai filme favorite încă',
+          title: 'Nu ai filme online favorite încă',
           description: 'Adaugă filmele preferate din catalog pentru a le accesa imediat de aici.',
         }
-      : tab === 'series'
+      : tab === 'cartoons'
       ? {
-          title: 'Nu ai seriale favorite încă',
-          description: 'Salvează serialele pe care le urmărești pentru a reveni rapid la ele.',
+          title: 'Nu ai desene favorite încă',
+          description: 'Adaugă desenele preferate pentru a le accesa imediat de aici.',
         }
       : {
           title: 'Nu ai canale favorite încă',
@@ -113,10 +121,10 @@ export const FavoritesHistoryPage: React.FC = () => {
 
           <div className="flex items-center gap-1 p-1 rounded-xl bg-[#121a2b] border border-[#1c2538] overflow-x-auto no-scrollbar max-w-full">
             {[
-              { id: 'watchlist', label: `Watchlist (${watchlist.length})` },
+              { id: 'watchlist', label: `Watchlist (${watchlist.filter((w) => w.mediaType === 'movie').length})` },
               { id: 'live', label: 'Canale' },
-              { id: 'movie', label: 'Filme' },
-              { id: 'series', label: 'Seriale' },
+              { id: 'movie', label: 'Filme Online' },
+              { id: 'cartoons', label: 'Desene' },
               { id: 'history', label: 'Istoric' },
             ].map((t) => (
               <button
@@ -176,7 +184,7 @@ export const FavoritesHistoryPage: React.FC = () => {
                     Lista de vizionare este goală
                   </h2>
                   <p className="text-sm text-[#9aa7bd] max-w-md mx-auto">
-                    Salvează filme sau seriale cu butonul Watchlist pentru a le urmări progresul.
+                    Salvează filme sau desene cu butonul Watchlist pentru a le urmări progresul.
                   </p>
                 </div>
                 <div className="pt-1">

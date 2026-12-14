@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Ban,
   Bookmark,
   BookmarkCheck,
+  Captions,
   Check,
   ChevronDown,
   ChevronUp,
@@ -28,6 +29,7 @@ import {
   Star,
   Trash2,
   Tv,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -52,26 +54,15 @@ import {
 } from '@/lib/webMovieHelper';
 import { reportAnalyticsEvent } from '@/lib/analyticsReporter';
 import { preserveScrollPosition } from '@/lib/scrollPreserve';
+import { isCartoonCategory, ONLINE_MOVIE_CATEGORY_PRESETS } from '@/lib/vodCatalog';
 import type { MovieItem, WatchlistStatus } from '@/types/siltv';
 
-const MOVIE_CATEGORY_PRESETS = [
-  'Filme',
-  'Acțiune',
-  'Comedie',
-  'Dramă',
-  'Thriller',
-  'SF & Fantasy',
-  'Horror',
-  'Desene',
-  'Animație',
-  'Documentare',
-  'Familie',
-];
+const MOVIE_CATEGORY_PRESETS = ONLINE_MOVIE_CATEGORY_PRESETS;
 
 const EMPTY_FORM = {
   title: '',
   url: '',
-  group: 'Filme',
+  group: 'Filme Online',
   poster: '',
   year: '',
   rating: '',
@@ -81,6 +72,7 @@ const EMPTY_FORM = {
   cast: '',
   director: '',
   trailerUrl: '',
+  subtitleUrl: '',
 };
 
 interface WebEmbedPlayerProps {
@@ -382,6 +374,7 @@ export const MoviesPage: React.FC = () => {
   const [form, setForm] = useState(EMPTY_FORM);
   const [showOptionalFields, setShowOptionalFields] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
+  const [subUploading, setSubUploading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Inline delete confirmation, M3U export modal & toast state
@@ -400,18 +393,24 @@ export const MoviesPage: React.FC = () => {
   const selectedMovie = movieId
     ? movies.find((m) => m.id === decodeURIComponent(movieId)) || null
     : null;
+  const selectedMovieId = selectedMovie?.id || '';
+  const selectedMovieRef = useRef(selectedMovie);
+  selectedMovieRef.current = selectedMovie;
+  const sourcesRef = useRef(sources);
+  sourcesRef.current = sources;
 
   const canModifyMovie = (m: MovieItem) => isAdmin || m.sourceId !== 'default_admin';
 
   const autoplayParam = searchParams.get('autoplay') === '1';
 
   useEffect(() => {
-    setPlayingMovie(autoplayParam && selectedMovie ? selectedMovie : null);
+    const movie = selectedMovieRef.current;
+    setPlayingMovie(autoplayParam && movie ? movie : null);
     setPlaybackModeOverride(null);
     setConfirmDeleteId(null);
     setDetailedMeta({});
-    if (!selectedMovie?.streamId) return;
-    const src = sources.find((s) => s.id === selectedMovie.sourceId);
+    if (!movie?.streamId) return;
+    const src = sourcesRef.current.find((s) => s.id === movie.sourceId);
     if (!src || src.type !== 'xtream' || !src.xtreamServer || !src.xtreamUser || !src.xtreamPass) return;
 
     (async () => {
@@ -419,7 +418,7 @@ export const MoviesPage: React.FC = () => {
         const token = await getIdToken();
         const info = await xtreamGetVodInfo(
           { server: src.xtreamServer!, username: src.xtreamUser!, password: src.xtreamPass! },
-          selectedMovie.streamId!,
+          movie.streamId!,
           token
         );
         setDetailedMeta(info);
@@ -427,7 +426,26 @@ export const MoviesPage: React.FC = () => {
         // Optional metadata
       }
     })();
-  }, [selectedMovie, sources, getIdToken, autoplayParam]);
+  }, [selectedMovieId, getIdToken, autoplayParam]);
+
+  const handleMovieProgress = useCallback(
+    (pos: number, dur: number) => {
+      const m = playingMovie;
+      if (!m) return;
+      saveWatchProgress({
+        mediaType: 'movie',
+        itemId: m.id,
+        title: m.title,
+        subtitle: detailedMeta.year || m.year || detailedMeta.group || m.group,
+        poster: m.poster,
+        url: m.url,
+        position: pos,
+        duration: dur,
+        completed: dur > 0 && pos / dur > 0.92,
+      });
+    },
+    [playingMovie, detailedMeta.year, detailedMeta.group, saveWatchProgress]
+  );
 
   // Keep playingMovie synchronized if the movie was edited while playing
   useEffect(() => {
@@ -442,9 +460,14 @@ export const MoviesPage: React.FC = () => {
     }
   }, [selectedMovie, playingMovie]);
 
+  const onlineMovies = useMemo(
+    () => movies.filter((m) => !isCartoonCategory(m.group)),
+    [movies]
+  );
+
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const m of movies) {
+    for (const m of onlineMovies) {
       counts.set(m.group, (counts.get(m.group) || 0) + 1);
     }
     const sorted = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'ro'));
@@ -452,17 +475,18 @@ export const MoviesPage: React.FC = () => {
       list: ['Toate', ...sorted],
       counts,
     };
-  }, [movies]);
+  }, [onlineMovies]);
 
   const watchedMovieIds = useMemo(() => {
+    const onlineIds = new Set(onlineMovies.map((m) => m.id));
     const ids = new Set<string>();
     for (const wp of watchProgress) {
-      if (wp.mediaType === 'movie' && (wp.completed || wp.position > 10)) {
+      if (wp.mediaType === 'movie' && onlineIds.has(wp.itemId) && (wp.completed || wp.position > 10)) {
         ids.add(wp.itemId);
       }
     }
     return ids;
-  }, [watchProgress]);
+  }, [watchProgress, onlineMovies]);
 
   const _openQuickReviewModal = (movie: MovieItem) => {
     const existing = getUserReviewForItem('movie', movie.id, firebaseUser?.uid);
@@ -525,7 +549,7 @@ export const MoviesPage: React.FC = () => {
 
   const filteredMovies = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = movies.filter((m) => {
+    const list = onlineMovies.filter((m) => {
       if (onlyWatched && !watchedMovieIds.has(m.id)) return false;
       if (selectedCat !== 'Toate' && m.group !== selectedCat) return false;
       if (
@@ -552,13 +576,13 @@ export const MoviesPage: React.FC = () => {
       if (sortBy === 'year') return Number(b.year || 0) - Number(a.year || 0);
       return (b.addedAt || 0) - (a.addedAt || 0);
     });
-  }, [movies, onlyWatched, watchedMovieIds, selectedCat, search, sortBy, getRatingSummary]);
+  }, [onlineMovies, onlyWatched, watchedMovieIds, selectedCat, search, sortBy, getRatingSummary]);
 
   const openAddModal = () => {
     setEditingMovie(null);
     setForm({
       ...EMPTY_FORM,
-      group: selectedCat !== 'Toate' ? selectedCat : 'Filme',
+      group: selectedCat !== 'Toate' ? selectedCat : 'Filme Online',
     });
     setShowOptionalFields(false);
     setFormError(null);
@@ -570,7 +594,7 @@ export const MoviesPage: React.FC = () => {
     setForm({
       title: movie.title || '',
       url: movie.url || '',
-      group: movie.group || 'Filme',
+      group: movie.group || 'Filme Online',
       poster: movie.poster || '',
       year: movie.year || '',
       rating: movie.rating || '',
@@ -580,7 +604,20 @@ export const MoviesPage: React.FC = () => {
       cast: movie.cast || '',
       director: movie.director || '',
       trailerUrl: movie.trailerUrl || '',
+      subtitleUrl: movie.subtitleUrl || '',
     });
+    if (!movie.subtitleUrl) {
+      fetch(
+        `/api/subtitles/lookup?movieId=${encodeURIComponent(movie.id)}&url=${encodeURIComponent(movie.url || '')}`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.url) {
+            setForm((prev) => (prev.subtitleUrl ? prev : { ...prev, subtitleUrl: d.url }));
+          }
+        })
+        .catch(() => {});
+    }
     setShowOptionalFields(
       Boolean(
         movie.year ||
@@ -595,6 +632,35 @@ export const MoviesPage: React.FC = () => {
     );
     setFormError(null);
     setModalOpen(true);
+  };
+
+  const handleModalSubtitleFile = async (file: File) => {
+    setSubUploading(true);
+    setFormError(null);
+    try {
+      const buf = await file.arrayBuffer();
+      let text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('\uFFFD')) {
+        text = new TextDecoder('windows-1250').decode(buf);
+      }
+      const token = await getIdToken();
+      const res = await fetch('/api/subtitles/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ filename: file.name, content: text }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.url) throw new Error(data.error || 'Eroare la încărcarea subtitrării.');
+      setForm((prev) => ({ ...prev, subtitleUrl: data.url }));
+      showToast('Subtitrarea a fost încărcată (.vtt). Apasă Salvează.');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Nu s-a putut încărca subtitrarea.');
+    } finally {
+      setSubUploading(false);
+    }
   };
 
   const handleSaveForm = async (e: React.FormEvent) => {
@@ -621,7 +687,7 @@ export const MoviesPage: React.FC = () => {
         sourceId: editingMovie?.sourceId,
         title: form.title,
         url: form.url,
-        group: form.group || 'Filme',
+        group: form.group || 'Filme Online',
         poster: form.poster,
         year: form.year,
         rating: form.rating,
@@ -631,6 +697,7 @@ export const MoviesPage: React.FC = () => {
         cast: form.cast,
         director: form.director,
         trailerUrl: form.trailerUrl,
+        subtitleUrl: form.subtitleUrl,
       };
       const saved = await saveMovie(payload);
       setModalOpen(false);
@@ -766,7 +833,7 @@ export const MoviesPage: React.FC = () => {
                 maxLength={120}
                 value={form.group}
                 onChange={(e) => setForm({ ...form, group: e.target.value })}
-                placeholder="Filme, Desene, Acțiune..."
+                placeholder="Filme Online, Acțiune, Comedie..."
                 className="w-full h-10 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-sm"
               />
               <datalist id="movie-category-presets">
@@ -804,6 +871,50 @@ export const MoviesPage: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Subtitle URL & Upload */}
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+              <Captions className="w-3.5 h-3.5" />
+              Subtitrare (.srt / .vtt — opțional)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                maxLength={1000}
+                value={form.subtitleUrl}
+                onChange={(e) => setForm({ ...form, subtitleUrl: e.target.value })}
+                placeholder="URL subtitrare (.vtt / .srt) sau încarcă fișierul"
+                className="flex-1 h-10 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs"
+              />
+              {isAdmin && (
+                <label className="h-10 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{subUploading ? 'Se încarcă...' : 'Încarcă .srt / .vtt'}</span>
+                  <input
+                    type="file"
+                    accept=".srt,.vtt,text/vtt,application/x-subrip"
+                    className="hidden"
+                    disabled={subUploading}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleModalSubtitleFile(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              )}
+              {form.subtitleUrl && (
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, subtitleUrl: '' })}
+                  className="h-10 px-2.5 rounded-xl bg-red-500/15 text-red-400 text-xs font-semibold shrink-0"
+                >
+                  Șterge
+                </button>
+              )}
+            </div>
+          </div>
 
           {/* Optional Details Toggle */}
           <button
@@ -1138,11 +1249,11 @@ export const MoviesPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
-              onClick={() => navigate('/movies')}
+              onClick={() => navigate(isCartoonCategory(selectedMovie.group) ? '/desene' : '/movies')}
               className="inline-flex items-center gap-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-1"
             >
               <ArrowLeft className="w-4 h-4" />
-              Înapoi la Filme
+              {isCartoonCategory(selectedMovie.group) ? 'Înapoi la Desene' : 'Înapoi la Filme Online'}
             </button>
 
             {editable && (
@@ -1210,20 +1321,9 @@ export const MoviesPage: React.FC = () => {
                   mediaType="movie"
                   poster={playingMovie.poster}
                   subtitleUrl={playingMovie.subtitleUrl}
+                  subtitleLookupUrl={playingMovie.url}
                   initialPosition={progress?.completed ? 0 : progress?.position || 0}
-                  onProgress={(pos, dur) => {
-                    saveWatchProgress({
-                      mediaType: 'movie',
-                      itemId: playingMovie.id,
-                      title: playingMovie.title,
-                      subtitle: meta.year || meta.group,
-                      poster: playingMovie.poster,
-                      url: playingMovie.url,
-                      position: pos,
-                      duration: dur,
-                      completed: dur > 0 && pos / dur > 0.92,
-                    });
-                  }}
+                  onProgress={handleMovieProgress}
                 />
                 <div className="flex flex-wrap items-center justify-end gap-2 px-1 text-xs">
                   {!detectedPlayback.directUrl && (
@@ -1482,7 +1582,7 @@ export const MoviesPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
           <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 sm:gap-3">
             <h1 className="text-xl sm:text-2xl font-semibold">
-              {selectedCat === 'Toate' ? 'Filme & Desene' : selectedCat} ({filteredMovies.length})
+              {selectedCat === 'Toate' ? 'Filme Online' : selectedCat} ({filteredMovies.length})
             </h1>
             <div className="flex items-center gap-2">
               <button
@@ -1498,7 +1598,7 @@ export const MoviesPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setExportM3uOpen(true)}
-                    aria-label="Descarcă sau verifică lista M3U pentru Filme și Desene"
+                    aria-label="Descarcă sau verifică lista M3U pentru Filme Online"
                     className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 rounded-xl bg-[var(--bg-panel)] border border-white/10 hover:border-[#38BDF8] text-[var(--text-primary)] text-xs font-medium shrink-0 transition-colors"
                   >
                     <Download className="w-4 h-4 text-[#38BDF8]" />
@@ -1547,7 +1647,7 @@ export const MoviesPage: React.FC = () => {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Caută film sau desen..."
+                placeholder="Caută film online..."
                 className="w-full sm:w-56 h-10 sm:h-9 pl-9 pr-3 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
@@ -1582,7 +1682,7 @@ export const MoviesPage: React.FC = () => {
 
           {categories.list.length > 1 &&
             categories.list.map((cat) => {
-              const count = cat === 'Toate' ? movies.length : categories.counts.get(cat) || 0;
+              const count = cat === 'Toate' ? onlineMovies.length : categories.counts.get(cat) || 0;
               return (
                 <button
                   key={cat}
@@ -1604,7 +1704,7 @@ export const MoviesPage: React.FC = () => {
           <div className="bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-2xl p-8 sm:p-10 text-center space-y-4">
             <Film className="w-10 h-10 text-[var(--text-secondary)] mx-auto" />
             <div className="space-y-1">
-              <p className="text-sm font-medium">Nu există filme sau desene în această secțiune.</p>
+              <p className="text-sm font-medium">Nu există filme în această secțiune.</p>
               <p className="text-xs text-[var(--text-secondary)]">
                 Poți adăuga direct un link de film de pe internet (.mp4, .m3u8, YouTube, Vimeo, Google Drive sau Embed) ori poți importa o listă.
               </p>
@@ -1643,31 +1743,16 @@ export const MoviesPage: React.FC = () => {
                     to={`/movies/${encodeURIComponent(m.id)}`}
                     className="flex-1 flex flex-col"
                   >
-                    <div className="aspect-[2/3] bg-[var(--bg-card)] flex items-center justify-center overflow-hidden relative">
+                    <div className="aspect-[2/3] w-full bg-[var(--bg-card)] flex items-center justify-center overflow-hidden relative">
                       {m.poster ? (
-                          <>
-                            <img
-                              src={m.poster}
-                              alt=""
-                              aria-hidden="true"
-                              referrerPolicy="strict-origin-when-cross-origin"
-                              className="absolute inset-0 w-full h-full object-cover blur-xl scale-110 opacity-30 pointer-events-none"
-                            />
-                            <img
-                              src={m.poster}
-                              alt={m.title}
-                              referrerPolicy="strict-origin-when-cross-origin"
-                              onLoad={(e) => {
-                                const img = e.currentTarget;
-                                if (img.naturalWidth > img.naturalHeight * 1.02) {
-                                  img.classList.remove('object-cover');
-                                  img.classList.add('object-contain', 'p-4');
-                                }
-                              }}
-                              className="relative w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                            />
-                          </>
-                        ) : (
+                        <img
+                          src={m.poster}
+                          alt={m.title}
+                          loading="lazy"
+                          referrerPolicy="strict-origin-when-cross-origin"
+                          className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
+                        />
+                      ) : (
                         <Film className="w-8 h-8 text-[var(--text-secondary)]" />
                       )}
                       {ratingSummary ? (

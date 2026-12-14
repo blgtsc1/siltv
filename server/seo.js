@@ -16,7 +16,7 @@ const STATIC_ROUTE_META = {
   '/': {
     title: 'SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, EPG & Addon TV)',
     description:
-      'SilTV este un player web IPTV rapid pentru organizarea listelor M3U și Xtream Codes: Live TV, Sport, Filme (VOD), Seriale, Ghid TV EPG XMLTV și aplicații Addon TV (.wgt / .apk).',
+      'SilTV este un player web IPTV rapid pentru organizarea listelor M3U și Xtream Codes: Live TV, Sport, Filme Online, Desene Animate, Ghid TV EPG XMLTV și aplicații Addon TV (.wgt / .apk).',
     ogType: 'website',
   },
   '/live': {
@@ -32,15 +32,15 @@ const STATIC_ROUTE_META = {
     ogType: 'website',
   },
   '/movies': {
-    title: 'Player Filme & VOD — Organizator Media IPTV | SilTV',
+    title: 'Filme Online — Player VOD IPTV | SilTV',
     description:
-      'Organizează și redă colecția ta de filme și animații VOD din sursele tale IPTV cu suport subtitrări WebVTT, filtrare și listă de vizionare în SilTV.',
+      'Organizează și redă colecția ta de filme online VOD din sursele tale IPTV cu suport subtitrări .srt/.vtt, filtrare și listă de vizionare în SilTV.',
     ogType: 'website',
   },
-  '/series': {
-    title: 'Player Seriale pe Sezoane și Episoade | SilTV',
+  '/desene': {
+    title: 'Desene Animate — Player VOD | SilTV',
     description:
-      'Organizează serialele din listele tale IPTV pe sezoane și episoade cu reluare automată și sincronizare progres în SilTV.',
+      'Secțiune dedicată pentru desene animate și animații din sursele tale IPTV cu redare rapidă și subtitrări în SilTV.',
     ogType: 'website',
   },
   '/epg': {
@@ -85,8 +85,8 @@ const STATIC_ROUTE_META = {
     ogType: 'website',
   },
   '/search': {
-    title: 'Căutare Canale, Filme & Seriale | SilTV',
-    description: 'Caută rapid canale Live TV, filme, seriale și programe EPG în listele tale SilTV.',
+    title: 'Căutare Canale, Filme Online & Desene | SilTV',
+    description: 'Caută rapid canale Live TV, filme online, desene animate și programe EPG în listele tale SilTV.',
     ogType: 'website',
   },
 };
@@ -330,7 +330,7 @@ export function createSeoManager({
                   '@type': 'BreadcrumbList',
                   itemListElement: [
                     { '@type': 'ListItem', position: 1, name: 'Acasă', item: `${origin}/` },
-                    { '@type': 'ListItem', position: 2, name: 'Filme & VOD', item: `${origin}/movies` },
+                    { '@type': 'ListItem', position: 2, name: 'Filme Online', item: `${origin}/movies` },
                     { '@type': 'ListItem', position: 3, name: movie.title, item: canonicalUrl },
                   ],
                 },
@@ -581,7 +581,7 @@ export function createSeoManager({
       const lines = [
         '# SilTV — Player Web IPTV Multi-Dispozitiv',
         '',
-        '> SilTV este un player web IPTV open-source (React 19, Vite, Express, Firebase Firestore, PWA) pentru Live TV, Sport, Filme (VOD), Seriale, Ghid TV EPG (XMLTV) cu Catch-up și descărcări Addon TV (.wgt Samsung Tizen Smart TV și .apk Android TV). SilTV este exclusiv un player multimedia; nu găzduiește și nu distribuie conținut protejat prin drepturi de autor.',
+        '> SilTV este un player web IPTV open-source (React 19, Vite, Express, Firebase Firestore, PWA) pentru Live TV, Sport, Filme Online, Desene Animate, Ghid TV EPG (XMLTV) cu Catch-up și descărcări Addon TV (.wgt Samsung Tizen Smart TV și .apk Android TV). SilTV este exclusiv un player multimedia; nu găzduiește și nu distribuie conținut protejat prin drepturi de autor.',
         '',
         `- Website live: ${origin}/`,
         '- Cod sursă (GitHub): https://github.com/blgtsc1/siltv',
@@ -596,8 +596,8 @@ export function createSeoManager({
         `- [Acasă](${origin}/): Pagina principală cu acces rapid la sursele proprii, continuare vizionare și titluri recente.`,
         `- [Player Live TV](${origin}/live): Organizator canale Live TV pe genuri cu redare HLS/MPEG-TS și proxy SSRF-safe.`,
         `- [Secțiune Sport & EPG](${origin}/sport): Vizualizare dedicată canalelor de sport cu program EPG în timp real.`,
-        `- [Player Filme & VOD](${origin}/movies): Organizator VOD cu metadate JSON-LD și subtitrări WebVTT.`,
-        `- [Player Seriale](${origin}/series): Organizare pe sezoane și episoade cu reluare automată.`,
+        `- [Filme Online](${origin}/movies): Organizator VOD cu metadate JSON-LD și subtitrări .srt/.vtt.`,
+        `- [Desene Animate](${origin}/desene): Secțiune dedicată pentru desene animate și animații.`,
         `- [Ghid TV EPG (XMLTV)](${origin}/epg): Grilă orară pe 24h cu decalaj fus orar configurabil și Timeshift / Catch-up.`,
         `- [Addon TV (.wgt / .apk)](${origin}/addons): Aplicații dedicate pentru Samsung Tizen Smart TV (.wgt) și Android / Android TV (.apk).`,
         `- [Planuri & Activare](${origin}/plans): Informații despre planurile de sincronizare și activare cont.`,
@@ -647,17 +647,6 @@ export function createSeoManager({
         }
       }
 
-      if (catalog.series.length > 0) {
-        lines.push('', '## Seriale recente');
-        for (const s of catalog.series.slice(0, 15)) {
-          const title = String(s.title || '').trim();
-          if (title && SAFE_DOC_ID_REGEX.test(String(s.id || ''))) {
-            const yr = s.year ? ` (${s.year})` : '';
-            lines.push(`- [${title}${yr}](${origin}/series/${encodeURIComponent(s.id)})`);
-          }
-        }
-      }
-
       lines.push(
         '',
         '## Arhitectură & Securitate',
@@ -680,7 +669,7 @@ export function createSeoManager({
 
       const items = [
         {
-          title: 'SilTV — Player Web IPTV Live TV, VOD, Seriale & Ghid EPG',
+          title: 'SilTV — Player Web IPTV Live TV, Filme Online, Desene & Ghid EPG',
           link: `${origin}/`,
           guid: `${origin}/#home`,
           description:
@@ -735,19 +724,6 @@ export function createSeoManager({
         });
       }
 
-      for (const s of catalog.series.slice(0, 12)) {
-        const title = String(s.title || '').trim();
-        if (!title || !SAFE_DOC_ID_REGEX.test(String(s.id || ''))) continue;
-        const link = `${origin}/series/${encodeURIComponent(s.id)}`;
-        items.push({
-          title: `${title}${s.year ? ` (${s.year})` : ''} — Serial`,
-          link,
-          guid: link,
-          description: String(s.plot || `Sezoane și episoade pentru ${title} în playerul SilTV.`).slice(0, 300),
-          pubDate: nowRfc,
-        });
-      }
-
       const xml = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
@@ -781,7 +757,7 @@ export function createSeoManager({
         { path: '/live', priority: '0.9', changefreq: 'daily' },
         { path: '/sport', priority: '0.95', changefreq: 'hourly' },
         { path: '/movies', priority: '0.9', changefreq: 'daily' },
-        { path: '/series', priority: '0.9', changefreq: 'daily' },
+        { path: '/desene', priority: '0.9', changefreq: 'daily' },
         { path: '/epg', priority: '0.8', changefreq: 'hourly' },
         { path: '/addons', priority: '0.9', changefreq: 'weekly' },
         { path: '/plans', priority: '0.8', changefreq: 'weekly' },
@@ -796,11 +772,6 @@ export function createSeoManager({
       for (const m of catalog.movies.slice(0, 30)) {
         if (m?.id && SAFE_DOC_ID_REGEX.test(String(m.id))) {
           urls.push({ path: `/movies/${encodeURIComponent(m.id)}`, priority: '0.75', changefreq: 'weekly' });
-        }
-      }
-      for (const s of catalog.series.slice(0, 30)) {
-        if (s?.id && SAFE_DOC_ID_REGEX.test(String(s.id))) {
-          urls.push({ path: `/series/${encodeURIComponent(s.id)}`, priority: '0.75', changefreq: 'weekly' });
         }
       }
 

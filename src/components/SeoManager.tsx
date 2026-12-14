@@ -29,9 +29,9 @@ const ROUTE_SEO: Array<{ match: (path: string) => boolean; meta: RouteSeoMeta }>
     meta: {
       title: 'SilTV — Player Web IPTV Multi-Dispozitiv (Live TV, VOD, EPG & Addon TV)',
       description:
-        'Organizează și redă propriile liste M3U și Xtream Codes (Live TV, Sport, VOD, Seriale, Ghid EPG XMLTV) și descarcă aplicații Addon TV (.wgt și .apk) pe SilTV.',
+        'Organizează și redă propriile liste M3U și Xtream Codes (Live TV, Sport, Filme Online, Desene, Ghid EPG XMLTV) și descarcă aplicații Addon TV (.wgt și .apk) pe SilTV.',
       keywords:
-        'SilTV, player IPTV, M3U, Xtream Codes, Live TV player, VOD, Seriale, Ghid EPG XMLTV, Addon TV, Samsung WGT, Android APK',
+        'SilTV, player IPTV, M3U, Xtream Codes, Live TV player, Filme Online, Desene animate, Ghid EPG XMLTV, Addon TV, Samsung WGT, Android APK',
     },
   },
   {
@@ -56,19 +56,19 @@ const ROUTE_SEO: Array<{ match: (path: string) => boolean; meta: RouteSeoMeta }>
   {
     match: (p) => p.startsWith('/movies'),
     meta: {
-      title: 'Player Filme & VOD — Organizator Media IPTV | SilTV',
+      title: 'Filme Online — Player VOD IPTV | SilTV',
       description:
-        'Explorează și redă colecția ta de filme și animații VOD din sursele tale IPTV cu subtitrări WebVTT și listă personală de vizionare.',
-      keywords: 'Player VOD IPTV, Filme M3U, Subtitrari WebVTT, SilTV',
+        'Explorează și redă colecția ta de filme online VOD din sursele tale IPTV cu subtitrări .srt/.vtt și listă personală de vizionare.',
+      keywords: 'Filme Online, Player VOD IPTV, Filme M3U, Subtitrari WebVTT, SilTV',
     },
   },
   {
-    match: (p) => p.startsWith('/series'),
+    match: (p) => p.startsWith('/desene'),
     meta: {
-      title: 'Player Seriale pe Sezoane și Episoade | SilTV',
+      title: 'Desene Animate — Player VOD pentru Copii & Familie | SilTV',
       description:
-        'Organizează serialele din listele tale IPTV pe sezoane și episoade cu reluare automată exact de unde ai rămas în SilTV.',
-      keywords: 'Player seriale IPTV, sezoane episoade M3U, Xtream VOD, SilTV',
+        'Urmărește desene animate și animații din sursele tale IPTV într-o secțiune dedicată cu subtitrări și listă de vizionare în SilTV.',
+      keywords: 'Desene animate, Desene online, Animații IPTV, SilTV',
     },
   },
   {
@@ -110,8 +110,8 @@ const ROUTE_SEO: Array<{ match: (path: string) => boolean; meta: RouteSeoMeta }>
   {
     match: (p) => p === '/search',
     meta: {
-      title: 'Căutare Canale, Filme & Seriale | SilTV',
-      description: 'Caută rapid canale Live TV, filme, desene animate și seriale în SilTV.',
+      title: 'Căutare Canale, Filme Online & Desene | SilTV',
+      description: 'Caută rapid canale Live TV, filme online și desene animate în SilTV.',
     },
   },
   {
@@ -361,7 +361,7 @@ function buildMovieJsonLd(
     '@type': 'BreadcrumbList',
     itemListElement: [
       { '@type': 'ListItem', position: 1, name: 'Acasă', item: `${origin}/` },
-      { '@type': 'ListItem', position: 2, name: 'Filme & Desene', item: `${origin}/movies` },
+      { '@type': 'ListItem', position: 2, name: 'Filme Online', item: `${origin}/movies` },
       { '@type': 'ListItem', position: 3, name: movie.title, item: canonicalUrl },
     ],
   };

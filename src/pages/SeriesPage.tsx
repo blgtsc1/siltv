@@ -17,6 +17,7 @@ import { useMedia } from '@/contexts/MediaContext';
 import { useRatings } from '@/contexts/RatingsContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { xtreamGetSeriesInfo } from '@/lib/xtream';
+import { isCartoonCategory } from '@/lib/vodCatalog';
 import type { EpisodeItem, SeriesItem, WatchlistStatus } from '@/types/siltv';
 
 export const SeriesPage: React.FC = () => {
@@ -52,18 +53,24 @@ export const SeriesPage: React.FC = () => {
   const selectedSeries = seriesId
     ? series.find((s) => s.id === decodeURIComponent(seriesId)) || null
     : null;
+  const selectedSeriesId = selectedSeries?.id || '';
+  const selectedSeriesRef = useRef(selectedSeries);
+  selectedSeriesRef.current = selectedSeries;
+  const sourcesRef = useRef(sources);
+  sourcesRef.current = sources;
 
   const requestedSeasonParam = Number(searchParams.get('season') || 0);
   const requestedEpParam = Number(searchParams.get('ep') || 0);
 
   useEffect(() => {
+    const curSeries = selectedSeriesRef.current;
     setPlayingEpisode(null);
     setLoadedDetails(null);
     autoResumedKeyRef.current = '';
-    if (!selectedSeries) return;
+    if (!curSeries) return;
 
-    if (selectedSeries.seasons && Object.keys(selectedSeries.seasons).length > 0) {
-      const seasonNums = Object.keys(selectedSeries.seasons)
+    if (curSeries.seasons && Object.keys(curSeries.seasons).length > 0) {
+      const seasonNums = Object.keys(curSeries.seasons)
         .map(Number)
         .sort((a, b) => a - b);
       const targetSeason =
@@ -74,15 +81,15 @@ export const SeriesPage: React.FC = () => {
       return;
     }
 
-    if (selectedSeries.seriesId) {
-      const src = sources.find((s) => s.id === selectedSeries.sourceId);
+    if (curSeries.seriesId) {
+      const src = sourcesRef.current.find((s) => s.id === curSeries.sourceId);
       if (src?.type === 'xtream' && src.xtreamServer && src.xtreamUser && src.xtreamPass) {
         (async () => {
           try {
             const token = await getIdToken();
             const res = await xtreamGetSeriesInfo(
               { server: src.xtreamServer!, username: src.xtreamUser!, password: src.xtreamPass! },
-              selectedSeries.seriesId!,
+              curSeries.seriesId!,
               token
             );
             setLoadedDetails(res);
@@ -100,7 +107,7 @@ export const SeriesPage: React.FC = () => {
         })();
       }
     }
-  }, [selectedSeries, sources, getIdToken, requestedSeasonParam]);
+  }, [selectedSeriesId, getIdToken, requestedSeasonParam]);
 
   // Auto-open requested episode when coming from Continue Watching / Watchlist (?season=X&ep=Y)
   useEffect(() => {
@@ -120,9 +127,14 @@ export const SeriesPage: React.FC = () => {
     }
   }, [selectedSeries, loadedDetails, requestedSeasonParam, requestedEpParam]);
 
+  const onlineSeries = useMemo(
+    () => series.filter((s) => !isCartoonCategory(s.group)),
+    [series]
+  );
+
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const s of series) {
+    for (const s of onlineSeries) {
       counts.set(s.group, (counts.get(s.group) || 0) + 1);
     }
     const sorted = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'ro'));
@@ -130,11 +142,11 @@ export const SeriesPage: React.FC = () => {
       list: ['Toate', ...sorted],
       counts,
     };
-  }, [series]);
+  }, [onlineSeries]);
 
   const filteredSeries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = series.filter((s) => {
+    const list = onlineSeries.filter((s) => {
       if (selectedCat !== 'Toate' && s.group !== selectedCat) return false;
       if (q && !s.title.toLowerCase().includes(q)) return false;
       return true;
@@ -153,7 +165,7 @@ export const SeriesPage: React.FC = () => {
       if (sortBy === 'year') return Number(b.year || 0) - Number(a.year || 0);
       return (b.addedAt || 0) - (a.addedAt || 0);
     });
-  }, [series, selectedCat, search, sortBy, getRatingSummary]);
+  }, [onlineSeries, selectedCat, search, sortBy, getRatingSummary]);
 
   if (selectedSeries) {
     const meta = { ...selectedSeries, ...(loadedDetails?.info || {}) };
@@ -195,11 +207,11 @@ export const SeriesPage: React.FC = () => {
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 pb-24 lg:py-8 space-y-6">
           <button
             type="button"
-            onClick={() => navigate('/series')}
+            onClick={() => navigate(isCartoonCategory(selectedSeries.group) ? '/desene' : '/series')}
             className="inline-flex items-center gap-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-1"
           >
             <ArrowLeft className="w-4 h-4" />
-            Înapoi la Seriale
+            {isCartoonCategory(selectedSeries.group) ? 'Înapoi la Desene' : 'Înapoi la Seriale'}
           </button>
 
           {playingEpisode && (
@@ -211,6 +223,7 @@ export const SeriesPage: React.FC = () => {
               group={meta.group}
               mediaType="series"
               poster={playingEpisode.poster || meta.poster}
+              subtitleLookupUrl={playingEpisode.url}
               initialPosition={activeEpProgress?.completed ? 0 : activeEpProgress?.position || 0}
               onEnded={playNextEpisode}
               onProgress={(pos, dur) => {
@@ -428,7 +441,7 @@ export const SeriesPage: React.FC = () => {
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-5 pb-24 lg:py-8 space-y-5 sm:space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
           <h1 className="text-xl sm:text-2xl font-semibold">
-            {selectedCat === 'Toate' ? 'Seriale & Desene' : selectedCat} ({filteredSeries.length})
+            {selectedCat === 'Toate' ? 'Seriale' : selectedCat} ({filteredSeries.length})
           </h1>
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
             <div className="relative flex-1 sm:flex-initial min-w-[180px]">
@@ -468,7 +481,7 @@ export const SeriesPage: React.FC = () => {
         {categories.list.length > 2 && (
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-1">
             {categories.list.map((cat) => {
-              const count = cat === 'Toate' ? series.length : categories.counts.get(cat) || 0;
+              const count = cat === 'Toate' ? onlineSeries.length : categories.counts.get(cat) || 0;
               return (
                 <button
                   key={cat}

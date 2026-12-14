@@ -177,8 +177,7 @@ export const AdminFeaturesSection: React.FC<{
 }> = ({ featuresDraft, onChangeFeatures, limitsDraft, onChangeLimits }) => {
   const featureItems: Array<{ key: keyof FeaturesConfig; label: string }> = [
     { key: 'liveTv', label: 'Live TV' },
-    { key: 'movies', label: 'Filme' },
-    { key: 'series', label: 'Seriale' },
+    { key: 'movies', label: 'Filme Online / Desene (VOD)' },
     { key: 'epg', label: 'Ghid TV (EPG)' },
     { key: 'catchup', label: 'Catch-up / Arhivă' },
     { key: 'proxy', label: 'Proxy server' },

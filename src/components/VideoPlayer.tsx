@@ -1,7 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Hls from 'hls.js';
-import mpegts from 'mpegts.js';
+import type MpegtsNamespace from 'mpegts.js';
+
+let mpegtsLoader: Promise<typeof MpegtsNamespace> | null = null;
+function loadMpegts(): Promise<typeof MpegtsNamespace> {
+  if (!mpegtsLoader) {
+    mpegtsLoader = import('mpegts.js').then((mod) => mod.default || (mod as unknown as typeof MpegtsNamespace));
+  }
+  return mpegtsLoader;
+}
 import {
   AlertTriangle,
   Ban,
@@ -31,6 +39,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useAppConfig } from '@/contexts/AppConfigContext';
 import { PaymentGateModal } from '@/components/PaymentGateModal';
 import {
+  buildProxyUrl,
   buildVlcUrl,
   detectStreamFormat,
   markHostNeedsProxy,
@@ -54,35 +63,135 @@ interface ParsedSubCue {
   text: string;
 }
 
+function decodeSubtitleBuffer(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  // Handle UTF-16LE / UTF-16BE BOMs if present
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+    }
+  }
+  const utf8 = new TextDecoder('utf-8').decode(bytes);
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try {
+    return new TextDecoder('windows-1250').decode(bytes);
+  } catch {
+    return utf8;
+  }
+}
+
 function parseSubTimeSec(ts: string): number {
-  const parts = ts.replace(',', '.').split(':').map(Number);
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  const clean = ts.trim().replace(',', '.');
+  const parts = clean.split(':');
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1]);
+  }
   return 0;
 }
 
+function cleanCueText(raw: string): string {
+  return raw
+    .replace(/\{\\[^}]*\}/g, '') // Strip ASS/SSA override tags like {\an8}
+    .replace(/<[^>]+>/g, '') // Strip HTML/VTT tags like <i>, <c>
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .trim();
+}
+
+const CUE_TIMING_RE =
+  /^(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})/;
+
 function parseVttOrSrtCues(raw: string): ParsedSubCue[] {
   const norm = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const blocks = norm.split(/\n{2,}/);
+  const lines = norm.split('\n');
   const cues: ParsedSubCue[] = [];
-  for (const block of blocks) {
-    const lines = block.split('\n');
-    const timeIdx = lines.findIndex((l) => l.includes('-->'));
-    if (timeIdx === -1) continue;
-    const m = lines[timeIdx]
-      .trim()
-      .match(/^(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3})/);
-    if (!m) continue;
-    const start = parseSubTimeSec(m[1]);
-    const end = parseSubTimeSec(m[2]);
-    const text = lines
-      .slice(timeIdx + 1)
-      .join('\n')
-      .replace(/<[^>]+>/g, '')
-      .trim();
-    if (text && end > start) cues.push({ start, end, text });
+
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+    // Skip WEBVTT header, NOTE, STYLE, REGION blocks
+    if (/^(WEBVTT|NOTE|STYLE|REGION)\b/i.test(trimmed)) {
+      i++;
+      while (i < lines.length && lines[i].trim() !== '') i++;
+      continue;
+    }
+
+    const timingMatch = trimmed.match(CUE_TIMING_RE);
+    if (!timingMatch) {
+      i++;
+      continue;
+    }
+
+    const start = parseSubTimeSec(timingMatch[1]);
+    const end = parseSubTimeSec(timingMatch[2]);
+    i++;
+    const textLines: string[] = [];
+    while (i < lines.length) {
+      const nextTrimmed = lines[i].trim();
+      if (nextTrimmed === '') break;
+      if (CUE_TIMING_RE.test(nextTrimmed)) break;
+      // If a numeric SRT index immediately precedes the next timing line (missing blank line)
+      if (/^\d+$/.test(nextTrimmed) && i + 1 < lines.length && CUE_TIMING_RE.test(lines[i + 1].trim())) {
+        break;
+      }
+      textLines.push(lines[i]);
+      i++;
+    }
+    const text = cleanCueText(textLines.join('\n'));
+    if (text && Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      cues.push({ start, end, text });
+    }
   }
+
+  cues.sort((a, b) => a.start - b.start || a.end - b.end);
   return cues;
+}
+
+function getActiveCuesText(cues: ParsedSubCue[], timeSec: number): string {
+  const len = cues.length;
+  if (len === 0) return '';
+  // Find last cue with cue.start <= timeSec
+  let lo = 0;
+  let hi = len - 1;
+  let upper = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cues[mid].start <= timeSec) {
+      upper = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (upper < 0) return '';
+  // Scan backward slightly to catch overlapping cues (capped to last 25s window)
+  const active: string[] = [];
+  for (let idx = upper; idx >= 0; idx--) {
+    const c = cues[idx];
+    if (timeSec - c.start > 30 && c.end < timeSec) break;
+    if (timeSec >= c.start && timeSec <= c.end) {
+      active.push(c.text);
+    }
+  }
+  if (active.length === 0) return '';
+  if (active.length === 1) return active[0];
+  return active.reverse().join('\n');
 }
 
 export interface VideoPlayerProps {
@@ -96,6 +205,7 @@ export interface VideoPlayerProps {
   isLive?: boolean;
   poster?: string;
   subtitleUrl?: string;
+  subtitleLookupUrl?: string;
   initialPosition?: number;
   alternativeChannels?: AlternativeChannelOption[];
   onProgress?: (positionSec: number, durationSec: number) => void;
@@ -159,17 +269,18 @@ function getEmbedPlayerUrl(rawUrl: string): string | null {
   }
 }
 
-export const VideoPlayer: React.FC<VideoPlayerProps> = ({
+const VideoPlayerInner: React.FC<VideoPlayerProps> = ({
   src,
   title,
   channelId,
-  channelLogo,
+  channelLogo: _channelLogo,
   group,
   mediaType,
   channelNumber,
   isLive = false,
   poster,
   subtitleUrl,
+  subtitleLookupUrl,
   initialPosition = 0,
   alternativeChannels,
   onProgress,
@@ -178,7 +289,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onStreamStatus,
   className = '',
 }) => {
-  const embedUrl = getEmbedPlayerUrl(src);
+  const embedUrl = useMemo(() => getEmbedPlayerUrl(src), [src]);
   const {
     firebaseUser,
     guestName,
@@ -197,10 +308,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     !isSuspended &&
     (accessMode === 'guest_preview' || accessMode === 'registered_preview');
 
+  const activeChannelKey = `${channelId || ''}::${src}`;
+
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const mpegtsRef = useRef<mpegts.Player | null>(null);
+  const mpegtsRef = useRef<MpegtsNamespace.Player | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
@@ -210,10 +323,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const reconnectAttemptRef = useRef(0);
   const onFailureRef = useRef<(msg: string) => void>(() => {});
   const tearingDownRef = useRef(false);
-  const activeChannelKeyRef = useRef(`${channelId || ''}::${src}`);
-  activeChannelKeyRef.current = `${channelId || ''}::${src}`;
+  const activeChannelKeyRef = useRef(activeChannelKey);
+  activeChannelKeyRef.current = activeChannelKey;
   const onStreamStatusRef = useRef(onStreamStatus);
   onStreamStatusRef.current = onStreamStatus;
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+  const initialPositionRef = useRef(initialPosition);
+  initialPositionRef.current = initialPosition;
+  const authTokenRef = useRef<string | null>(null);
+  const lastReportedTimeSecRef = useRef(-1);
+  const lastMoveRevealRef = useRef(0);
 
   const [playing, setPlaying] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
@@ -225,9 +347,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [forceProxy, setForceProxy] = useState(false);
+  const [forceProxyForKey, setForceProxyForKey] = useState<string | null>(null);
   const [activeProxied, setActiveProxied] = useState(false);
-  const [retryTick, setRetryTick] = useState(0);
+  const [retryState, setRetryState] = useState<{ key: string; tick: number }>({ key: '', tick: 0 });
   const [errorState, setErrorState] = useState<{
     unsupported?: boolean;
     message: string;
@@ -240,6 +362,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [subtitleTracks, setSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
   const [activeSubtitle, setActiveSubtitle] = useState<number>(-1);
   const [customSubUrl, setCustomSubUrl] = useState<string | null>(null);
+  const [customSubName, setCustomSubName] = useState<string>('');
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [subtitleOffsetSec, setSubtitleOffsetSec] = useState(0);
+  const [subtitleTrackBlobUrl, setSubtitleTrackBlobUrl] = useState<string | null>(null);
+  const [subtitleStatusMsg, setSubtitleStatusMsg] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [aspectMode, setAspectMode] = useState<AspectMode>('contain');
   const [sleepMinutes, setSleepMinutes] = useState<number>(0);
@@ -257,9 +384,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     format: string;
   }>({ resolution: '-', bitrate: '-', codec: '-', format: '-' });
 
-  const parsedTitle = parseChannelDisplay(title);
+  const forceProxy = forceProxyForKey === activeChannelKey;
+  const activeRetryTick = retryState.key === activeChannelKey ? retryState.tick : 0;
+
+  const controlsVisibleRef = useRef(controlsVisible);
+  controlsVisibleRef.current = controlsVisible;
+  const showSettingsMenuRef = useRef(showSettingsMenu);
+  showSettingsMenuRef.current = showSettingsMenu;
+  const showQualityMenuRef = useRef(showQualityMenu);
+  showQualityMenuRef.current = showQualityMenu;
+
+  const parsedTitle = useMemo(() => parseChannelDisplay(title), [title]);
   const displayTitle = parsedTitle.cleanName || title;
-  const ambientBackdropSrc = poster || channelLogo || '';
 
   const activeQualityLabel =
     activeQuality >= 0
@@ -278,26 +414,80 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const revealControls = useCallback(() => {
-    setControlsVisible(true);
+    if (!controlsVisibleRef.current) {
+      setControlsVisible(true);
+      const v = videoRef.current;
+      if (v && !isLive) {
+        setCurrentTime(v.currentTime || 0);
+        if (Number.isFinite(v.duration)) setDuration(v.duration);
+      }
+    }
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
-      if (!showSettingsMenu && !showQualityMenu) setControlsVisible(false);
+      if (!showSettingsMenuRef.current && !showQualityMenuRef.current) {
+        setControlsVisible(false);
+      }
     }, 3000);
-  }, [showSettingsMenu, showQualityMenu]);
+  }, [isLive]);
 
-  // Show OSD and reset 20-second preview timer whenever channel/title changes
+  const handleContainerMouseMove = useCallback(() => {
+    const now = Date.now();
+    if (controlsVisibleRef.current && now - lastMoveRevealRef.current < 350) {
+      return;
+    }
+    lastMoveRevealRef.current = now;
+    revealControls();
+  }, [revealControls]);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
+
+  // Keep Firebase ID token fresh during long (>1h) playback sessions
+  useEffect(() => {
+    if (!firebaseUser) {
+      authTokenRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const refresh = () => {
+      getIdToken()
+        .then((tok) => {
+          if (!cancelled) authTokenRef.current = tok;
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const id = window.setInterval(refresh, 45 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [firebaseUser, getIdToken]);
+
+  // Show OSD and reset preview timer whenever channel/title changes (independent of menus!)
   useEffect(() => {
     revealControls();
     autoProxiedRef.current = false;
     reconnectAttemptRef.current = 0;
-    setForceProxy(false);
+    lastReportedTimeSecRef.current = -1;
     setActiveProxied(false);
     setUserPaused(false);
+    setCurrentTime(0);
+    setDuration(0);
     setShowQualityMenu(false);
     setShowSettingsMenu(false);
     setErrorState(null);
     setPreviewRemaining(previewLimitSeconds);
     setPreviewExpired(false);
+    setCustomSubUrl(null);
+    setCustomSubName('');
+    setSubtitleTrackBlobUrl(null);
+    setSubtitlesEnabled(true);
+    setSubtitleOffsetSec(0);
+    setSubtitleStatusMsg(null);
   }, [src, title, channelId, previewLimitSeconds, revealControls]);
 
   // Clear preview lock immediately if admin activates user in real time
@@ -379,8 +569,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
     if (videoRef.current) {
       videoRef.current.pause();
-      videoRef.current.removeAttribute('src');
-      videoRef.current.load();
+      if (videoRef.current.hasAttribute('src')) {
+        videoRef.current.removeAttribute('src');
+        videoRef.current.load();
+      }
     }
     window.setTimeout(() => {
       tearingDownRef.current = false;
@@ -467,7 +659,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         autoProxiedRef.current = true;
         reconnectAttemptRef.current = 0;
         markHostNeedsProxy(src);
-        setForceProxy(true);
+        setForceProxyForKey(boundChannelKey);
         return;
       }
 
@@ -478,7 +670,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         reconnectTimerRef.current = window.setTimeout(() => {
           if (!cancelled) {
             reconnectAttemptRef.current = attempt + 1;
-            setRetryTick((t) => t + 1);
+            setRetryState((prev) => ({
+              key: boundChannelKey,
+              tick: prev.key === boundChannelKey ? prev.tick + 1 : 1,
+            }));
           }
         }, delay);
       } else {
@@ -491,7 +686,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     onFailureRef.current = scheduleReconnect;
 
     (async () => {
-      const token = firebaseUser ? await getIdToken() : null;
+      const token = firebaseUser ? authTokenRef.current || (await getIdToken()) : null;
+      if (token) authTokenRef.current = token;
       if (cancelled) return;
       const effectiveMode = forceProxy ? 'always' : preferences.proxyMode || 'auto';
       const resolvedUrl = resolvePlaybackUrl(src, effectiveMode, token, features.proxy);
@@ -502,25 +698,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (format === 'hls') {
         if (Hls.isSupported()) {
           const isVod = !isLive;
+          const startPos = isVod && initialPositionRef.current > 5 ? initialPositionRef.current : -1;
+          let mediaRecoveryAttempts = 0;
           const hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
             startFragPrefetch: true,
-            startPosition: isVod && initialPosition > 5 ? initialPosition : -1,
-            maxBufferLength: isVod ? 30 : 12,
-            maxMaxBufferLength: isVod ? 60 : 24,
-            backBufferLength: 10,
-            liveSyncDurationCount: 2,
-            manifestLoadingTimeOut: isVod ? 35000 : 5000,
-            manifestLoadingMaxRetry: isVod ? 3 : 1,
-            manifestLoadingRetryDelay: isVod ? 1000 : 350,
-            levelLoadingTimeOut: isVod ? 25000 : 5000,
-            levelLoadingMaxRetry: isVod ? 3 : 1,
-            fragLoadingTimeOut: isVod ? 30000 : 8000,
-            fragLoadingMaxRetry: isVod ? 4 : 2,
+            capLevelToPlayerSize: true,
+            capLevelOnFPSDrop: true,
+            startPosition: startPos,
+            maxBufferLength: isVod ? 30 : 18,
+            maxMaxBufferLength: isVod ? 60 : 36,
+            backBufferLength: isVod ? 20 : 10,
+            maxBufferHole: 0.5,
+            highBufferWatchdogPeriod: 2,
+            nudgeMaxRetry: 5,
+            liveSyncDurationCount: 3,
+            liveMaxLatencyDurationCount: 8,
+            manifestLoadingTimeOut: isProxied ? (isVod ? 20000 : 10000) : isVod ? 10000 : 5000,
+            manifestLoadingMaxRetry: isProxied ? (isVod ? 3 : 2) : 0,
+            manifestLoadingRetryDelay: isVod ? 750 : 350,
+            levelLoadingTimeOut: isProxied ? (isVod ? 20000 : 10000) : isVod ? 10000 : 5000,
+            levelLoadingMaxRetry: isProxied ? (isVod ? 3 : 2) : 0,
+            fragLoadingTimeOut: isVod ? 25000 : 12000,
+            fragLoadingMaxRetry: isVod ? 4 : 3,
             xhrSetup: (xhr) => {
-              if (isProxied && token) {
-                xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+              const liveToken = authTokenRef.current;
+              if (isProxied && liveToken) {
+                xhr.setRequestHeader('Authorization', `Bearer ${liveToken}`);
               }
             },
           });
@@ -538,8 +743,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }));
             setQualities(lvls);
             setActiveQuality(-1);
-            if (!isLive && initialPosition > 5) {
-              video.currentTime = initialPosition;
+            if (!isLive && initialPositionRef.current > 5) {
+              video.currentTime = initialPositionRef.current;
             }
             video.play().catch(() => {
               setBuffering(false);
@@ -575,20 +780,40 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 label: s.name || s.lang || `Subtitrare ${idx + 1}`,
               }))
             );
-            if (src.includes('/api/yt-stream/') && tracks.length > 0) {
+            if (!isLive && tracks.length > 0) {
               const preferredIdx = tracks.findIndex(
                 (s) => s.default || /^ro\b|român/i.test(`${s.lang || ''} ${s.name || ''}`)
               );
-              const pick = preferredIdx >= 0 ? preferredIdx : 0;
-              hls.subtitleTrack = pick;
-              hls.subtitleDisplay = true;
-              setActiveSubtitle(pick);
+              const pick = preferredIdx >= 0 ? preferredIdx : src.includes('/api/yt-stream/') ? 0 : -1;
+              if (pick >= 0) {
+                hls.subtitleTrack = pick;
+                hls.subtitleDisplay = true;
+                setActiveSubtitle(pick);
+              }
             }
           });
 
           hls.on(Hls.Events.ERROR, (_ev, data) => {
+            // Instant proxy switch on direct CORS / network-0 failure (don't wait for retries)
+            if (
+              !isProxiedRef.current &&
+              !autoProxiedRef.current &&
+              features.proxy !== false &&
+              data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+              (data.response?.code === 0 || !data.response?.code) &&
+              (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+                data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+                data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR)
+            ) {
+              scheduleReconnect(t('player.errorMessage'));
+              return;
+            }
             if (!data.fatal) return;
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 2) {
+              mediaRecoveryAttempts += 1;
+              if (mediaRecoveryAttempts === 2) {
+                hls.swapAudioCodec();
+              }
               hls.recoverMediaError();
               return;
             }
@@ -604,38 +829,56 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         } else {
           setErrorState({ message: 'Browserul nu suportă redarea HLS.' });
         }
-      } else if (format === 'mpegts' && mpegts.getFeatureList().mseLivePlayback) {
-        const player = mpegts.createPlayer(
-          {
-            type: 'mpegts',
-            isLive,
-            url: resolvedUrl,
-          },
-          {
-            enableWorker: true,
-            enableStashBuffer: false,
-            liveBufferLatencyChasing: isLive,
-            liveBufferLatencyMaxLatency: 3,
-            liveBufferLatencyMinRemain: 0.5,
+      } else if (format === 'mpegts') {
+        try {
+          const mpegts = await loadMpegts();
+          if (cancelled) return;
+          if (mpegts.getFeatureList().mseLivePlayback) {
+            const player = mpegts.createPlayer(
+              {
+                type: 'mpegts',
+                isLive,
+                url: resolvedUrl,
+              },
+              {
+                enableWorker: true,
+                enableStashBuffer: true,
+                stashInitialSize: 128 * 1024,
+                autoCleanupSourceBuffer: true,
+                autoCleanupMaxBackwardDuration: 20,
+                autoCleanupMinBackwardDuration: 10,
+                liveBufferLatencyChasing: isLive,
+                liveBufferLatencyMaxLatency: 5,
+                liveBufferLatencyMinRemain: 1.5,
+                liveBufferLatencyChasingOnPaused: false,
+              }
+            );
+            mpegtsRef.current = player;
+            player.attachMediaElement(video);
+            player.load();
+            const playRes = player.play();
+            if (playRes && typeof playRes.catch === 'function') {
+              playRes.catch(() => {
+                setBuffering(false);
+              });
+            }
+            setStreamDetails({ resolution: '-', bitrate: '-', codec: 'MPEG-TS', format: 'MPEG-TS' });
+            player.on(mpegts.Events.ERROR, () => {
+              scheduleReconnect(t('player.errorMessage'));
+            });
+          } else {
+            video.src = resolvedUrl;
+            video.play().catch(() => {});
           }
-        );
-        mpegtsRef.current = player;
-        player.attachMediaElement(video);
-        player.load();
-        const playRes = player.play();
-        if (playRes && typeof playRes.catch === 'function') {
-          playRes.catch(() => {
-            setBuffering(false);
-          });
+        } catch {
+          if (!cancelled) {
+            scheduleReconnect(t('player.errorMessage'));
+          }
         }
-        setStreamDetails({ resolution: '-', bitrate: '-', codec: 'MPEG-TS', format: 'MPEG-TS' });
-        player.on(mpegts.Events.ERROR, () => {
-          scheduleReconnect(t('player.errorMessage'));
-        });
       } else {
         video.src = resolvedUrl;
-        if (!isLive && initialPosition > 5) {
-          video.currentTime = initialPosition;
+        if (!isLive && initialPositionRef.current > 5) {
+          video.currentTime = initialPositionRef.current;
         }
         setStreamDetails({ resolution: '-', bitrate: '-', codec: 'HTML5 Natív', format: 'MP4/WebM' });
         video.play().catch(() => {});
@@ -646,19 +889,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       cancelled = true;
       destroyPlayers();
     };
-  }, [src, channelId, forceProxy, retryTick, preferences.proxyMode, features.proxy, isSuspended, previewExpired, hasFullAccess]);
+  }, [src, channelId, forceProxy, activeRetryTick, preferences.proxyMode, features.proxy, isSuspended, previewExpired, isLive, embedUrl, destroyPlayers]);
 
-  // Save VOD progress every 10s
+  // Save VOD progress every 10s (uses ref so parent re-renders never reset the interval)
   useEffect(() => {
-    if (isLive || !onProgress) return;
+    if (isLive) return;
     const interval = window.setInterval(() => {
+      const cb = onProgressRef.current;
       const v = videoRef.current;
-      if (v && !v.paused && v.duration > 0) {
-        onProgress(v.currentTime, v.duration);
+      if (cb && v && !v.paused && v.duration > 0) {
+        cb(v.currentTime, v.duration);
       }
     }, 10000);
     return () => window.clearInterval(interval);
-  }, [isLive, onProgress]);
+  }, [isLive]);
 
   // Live playback heartbeat so Admin Monitoring sees immediately what each visitor watches and for how long
   const isActivelyWatching = Boolean(title && src && !errorState && !userPaused);
@@ -757,19 +1001,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [overlayCues, setOverlayCues] = useState<ParsedSubCue[]>([]);
   const [activeOverlayText, setActiveOverlayText] = useState('');
+  const lastOverlayTextRef = useRef('');
+  const subtitlesEnabledRef = useRef(subtitlesEnabled);
+  subtitlesEnabledRef.current = subtitlesEnabled;
+  const subtitleOffsetRef = useRef(subtitleOffsetSec);
+  subtitleOffsetRef.current = subtitleOffsetSec;
+
+  // Cleanup native track blob URL on unmount or replacement
+  useEffect(() => {
+    return () => {
+      if (subtitleTrackBlobUrl) URL.revokeObjectURL(subtitleTrackBlobUrl);
+    };
+  }, [subtitleTrackBlobUrl]);
 
   useEffect(() => {
+    // If user uploaded a custom file directly in player settings, overlayCues is already populated
+    if (customSubUrl) return;
     let aborted = false;
     const loadSub = async () => {
-      let activeUrl = customSubUrl || subtitleUrl || '';
-      if (!activeUrl && src) {
+      let activeUrl = (subtitleUrl || '').trim();
+      // Skip subtitle lookup HTTP call for Live TV streams (subtitles are bound to VOD movies/series)
+      if (!activeUrl && src && !isLive) {
         try {
-          const lr = await fetch(
-            `/api/subtitles/lookup?movieId=${encodeURIComponent(channelId || "")}&url=${encodeURIComponent(src)}`
-          );
+          const qs = new URLSearchParams({
+            movieId: channelId || '',
+            url: src,
+          });
+          if (subtitleLookupUrl && subtitleLookupUrl !== src) {
+            qs.set('altUrl', subtitleLookupUrl);
+          }
+          const lr = await fetch(`/api/subtitles/lookup?${qs.toString()}`);
           if (lr.ok) {
             const ld = await lr.json();
-            if (ld?.url) activeUrl = ld.url;
+            if (ld?.url) activeUrl = String(ld.url).trim();
           }
         } catch {
           // Ignore optional subtitle lookup failure
@@ -778,52 +1042,155 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (aborted) return;
       if (!activeUrl) {
         setOverlayCues([]);
-        setActiveOverlayText('');
+        setSubtitleTrackBlobUrl(null);
+        setSubtitleStatusMsg(null);
+        if (lastOverlayTextRef.current !== '') {
+          lastOverlayTextRef.current = '';
+          setActiveOverlayText('');
+        }
         return;
       }
+
+      const fetchSubText = async (urlToFetch: string): Promise<string> => {
+        try {
+          const r = await fetch(urlToFetch);
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          const buf = await r.arrayBuffer();
+          return decodeSubtitleBuffer(buf);
+        } catch (directErr) {
+          // Automatic CORS/mixed-content fallback through /api/proxy for external subtitle URLs
+          if (/^https?:\/\//i.test(urlToFetch) && features.proxy !== false) {
+            const token = firebaseUser ? authTokenRef.current || (await getIdToken()) : null;
+            const proxied = buildProxyUrl(urlToFetch, token);
+            const pr = await fetch(proxied, {
+              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            });
+            if (!pr.ok) throw new Error('Proxy HTTP ' + pr.status);
+            const buf = await pr.arrayBuffer();
+            return decodeSubtitleBuffer(buf);
+          }
+          throw directErr;
+        }
+      };
+
       try {
-        const r = await fetch(activeUrl);
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const txt = await r.text();
-        if (!aborted) setOverlayCues(parseVttOrSrtCues(txt));
+        const txt = await fetchSubText(activeUrl);
+        if (aborted) return;
+        const parsed = parseVttOrSrtCues(txt);
+        setOverlayCues(parsed);
+        setSubtitlesEnabled(true);
+        setSubtitleStatusMsg(
+          parsed.length > 0
+            ? `Subtitrare activă (${parsed.length} replici)`
+            : 'Fișierul de subtitrare nu conține replici valide.'
+        );
+        if (parsed.length > 0) {
+          const vttText = txt.trimStart().startsWith('WEBVTT') ? txt : srtToVtt(txt);
+          const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt;charset=utf-8' }));
+          setSubtitleTrackBlobUrl(blobUrl);
+        } else {
+          setSubtitleTrackBlobUrl(null);
+        }
       } catch (err) {
         console.warn('Subtitle load error:', activeUrl, err);
-        if (!aborted) setOverlayCues([]);
+        if (!aborted) {
+          setOverlayCues([]);
+          setSubtitleTrackBlobUrl(null);
+          setSubtitleStatusMsg('Nu s-a putut încărca fișierul de subtitrare.');
+        }
       }
     };
     loadSub();
     return () => {
       aborted = true;
     };
-  }, [customSubUrl, subtitleUrl, channelId, src]);
+  }, [customSubUrl, subtitleUrl, subtitleLookupUrl, channelId, src, isLive, features.proxy, firebaseUser, getIdToken]);
 
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || overlayCues.length === 0) {
-      setActiveOverlayText('');
+    if (!v || overlayCues.length === 0 || !subtitlesEnabled) {
+      if (lastOverlayTextRef.current !== '') {
+        lastOverlayTextRef.current = '';
+        setActiveOverlayText('');
+      }
       return;
     }
     const syncCue = () => {
-      const t = v.currentTime || 0;
-      const found = overlayCues.find((c) => t >= c.start && t <= c.end);
-      setActiveOverlayText(found ? found.text : '');
+      if (!subtitlesEnabledRef.current) {
+        if (lastOverlayTextRef.current !== '') {
+          lastOverlayTextRef.current = '';
+          setActiveOverlayText('');
+        }
+        return;
+      }
+      const t = (v.currentTime || 0) + subtitleOffsetRef.current;
+      const nextText = getActiveCuesText(overlayCues, t);
+      if (nextText !== lastOverlayTextRef.current) {
+        lastOverlayTextRef.current = nextText;
+        setActiveOverlayText(nextText);
+      }
     };
     syncCue();
     v.addEventListener('timeupdate', syncCue);
     v.addEventListener('seeked', syncCue);
+    // Use native <track> ONLY during iOS Safari native video fullscreen where HTML overlays are hidden
+    const onWebkitFsBegin = () => {
+      for (let i = 0; i < v.textTracks.length; i++) {
+        if (v.textTracks[i].label === 'SilTV Sub') {
+          v.textTracks[i].mode = subtitlesEnabledRef.current ? 'showing' : 'disabled';
+        }
+      }
+    };
+    const onWebkitFsEnd = () => {
+      for (let i = 0; i < v.textTracks.length; i++) {
+        if (v.textTracks[i].label === 'SilTV Sub') {
+          v.textTracks[i].mode = 'hidden';
+        }
+      }
+    };
+    v.addEventListener('webkitbeginfullscreen', onWebkitFsBegin as EventListener);
+    v.addEventListener('webkitendfullscreen', onWebkitFsEnd as EventListener);
     return () => {
       v.removeEventListener('timeupdate', syncCue);
       v.removeEventListener('seeked', syncCue);
+      v.removeEventListener('webkitbeginfullscreen', onWebkitFsBegin as EventListener);
+      v.removeEventListener('webkitendfullscreen', onWebkitFsEnd as EventListener);
     };
-  }, [overlayCues]);
+  }, [overlayCues, subtitlesEnabled, subtitleOffsetSec, embedUrl]);
 
   const handleSubtitleUpload = async (file: File) => {
-    const text = await file.text();
-    const vtt = file.name.toLowerCase().endsWith('.srt') ? srtToVtt(text) : text;
-    const blob = new Blob([vtt], { type: 'text/vtt' });
-    if (customSubUrl) URL.revokeObjectURL(customSubUrl);
-    setCustomSubUrl(URL.createObjectURL(blob));
+    try {
+      const buf = await file.arrayBuffer();
+      const text = decodeSubtitleBuffer(buf);
+      const parsed = parseVttOrSrtCues(text);
+      const vtt = text.trimStart().startsWith('WEBVTT') ? text : srtToVtt(text);
+      const blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt;charset=utf-8' }));
+      setCustomSubUrl(`custom:${Date.now()}`);
+      setSubtitleTrackBlobUrl(blobUrl);
+      setCustomSubName(file.name);
+      setOverlayCues(parsed);
+      setSubtitlesEnabled(true);
+      setSubtitleOffsetSec(0);
+      setSubtitleStatusMsg(
+        parsed.length > 0
+          ? `${file.name} (${parsed.length} replici)`
+          : 'Fișierul nu conține replici .srt / .vtt valide.'
+      );
+      if (hlsRef.current && activeSubtitle >= 0) {
+        hlsRef.current.subtitleDisplay = false;
+        hlsRef.current.subtitleTrack = -1;
+        setActiveSubtitle(-1);
+      }
+    } catch (err) {
+      console.warn('Subtitle upload parse error:', err);
+      setSubtitleStatusMsg('Eroare la citirea fișierului de subtitrare.');
+    }
   };
+
+  const hasLoadedOverlaySub = overlayCues.length > 0;
+  const hasAnySubActive =
+    (hasLoadedOverlaySub && subtitlesEnabled) ||
+    (!hasLoadedOverlaySub && activeSubtitle >= 0);
 
   // Player keyboard shortcuts (F, M, Space, Left/Right seek or volume, I info)
   useEffect(() => {
@@ -881,7 +1248,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   return (
     <div
       ref={containerRef}
-      onMouseMove={revealControls}
+      onMouseMove={handleContainerMouseMove}
       onTouchEnd={(e) => {
         const target = e.target as HTMLElement | null;
         if (target?.closest('button, input, select, a, label')) {
@@ -897,21 +1264,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }}
       className={`relative w-full aspect-video bg-[radial-gradient(ellipse_at_center,_#182542_0%,_#0b0f19_72%,_#070a12_100%)] rounded-2xl overflow-hidden border border-[#1c2538] select-none group ${className}`}
     >
-      {/* Ambient blurred backdrop for 4:3 streams inside 16:9 frame */}
-      {ambientBackdropSrc && (
-        <img
-          src={ambientBackdropSrc}
-          alt=""
-          aria-hidden="true"
-          referrerPolicy="strict-origin-when-cross-origin"
-          className="absolute inset-0 z-0 w-full h-full object-cover blur-3xl scale-125 opacity-25 pointer-events-none"
-        />
-      )}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 z-0 bg-gradient-to-r from-[#0b0f19]/60 via-transparent to-[#0b0f19]/60 pointer-events-none"
-      />
-
       {embedUrl ? (
         !isSuspended && !previewExpired && (
           <iframe
@@ -943,13 +1295,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onCanPlay={() => setBuffering(false)}
         onWaiting={() => setBuffering(true)}
         onPause={() => setPlaying(false)}
+        onLoadedMetadata={() => {
+          if (isLive) return;
+          const v = videoRef.current;
+          if (v && Number.isFinite(v.duration)) setDuration(v.duration);
+        }}
+        onDurationChange={() => {
+          if (isLive) return;
+          const v = videoRef.current;
+          if (v && Number.isFinite(v.duration)) setDuration(v.duration);
+        }}
+        onSeeked={() => {
+          if (isLive) return;
+          const v = videoRef.current;
+          if (v) {
+            lastReportedTimeSecRef.current = Math.floor(v.currentTime);
+            setCurrentTime(v.currentTime);
+          }
+        }}
         onTimeUpdate={() => {
+          // Live TV doesn't display seekbar/elapsed time; skip 4Hz React re-renders completely
+          if (isLive || !controlsVisibleRef.current) return;
           const v = videoRef.current;
           if (!v) return;
-          setCurrentTime(v.currentTime);
-          if (Number.isFinite(v.duration)) setDuration(v.duration);
+          const sec = Math.floor(v.currentTime);
+          if (sec !== lastReportedTimeSecRef.current) {
+            lastReportedTimeSecRef.current = sec;
+            setCurrentTime(v.currentTime);
+          }
+          if (Number.isFinite(v.duration) && Math.abs(v.duration - duration) >= 1) {
+            setDuration(v.duration);
+          }
         }}
-        onEnded={() => onEnded?.()}
+        onEnded={() => onEndedRef.current?.()}
         onError={() => {
           if (tearingDownRef.current) return;
           if (!videoRef.current?.getAttribute('src') && !hlsRef.current && !mpegtsRef.current) return;
@@ -961,10 +1339,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           aspectMode === '4:3' ? 'aspect-[4/3] mx-auto' : ''
         }`}
       >
+        {subtitleTrackBlobUrl && (
+          <track
+            kind="subtitles"
+            label="SilTV Sub"
+            srcLang="ro"
+            src={subtitleTrackBlobUrl}
+          />
+        )}
       </video>
-      {activeOverlayText && (
+      {subtitlesEnabled && activeOverlayText && (
         <div className="pointer-events-none absolute inset-x-4 bottom-16 sm:bottom-20 z-30 flex justify-center px-2">
-          <div className="max-w-[85%] rounded-lg bg-black/75 px-3.5 py-1.5 text-center text-white text-sm sm:text-lg md:text-xl font-semibold leading-snug whitespace-pre-line shadow-lg">
+          <div className="max-w-[88%] rounded-lg bg-black/80 px-4 py-1.5 text-center text-white text-sm sm:text-lg md:text-xl font-semibold leading-snug whitespace-pre-line shadow-[0_2px_12px_rgba(0,0,0,0.85)]">
             {activeOverlayText}
           </div>
         </div>
@@ -972,7 +1358,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       </>
       )}
 
-      {/* SilviuTv 5-second channel intro brand logo overlay */}
+      {/* SilviuTv channel intro brand logo overlay */}
       {introLogoPhase !== 'hidden' && (
         <div
           aria-hidden="true"
@@ -980,7 +1366,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             introLogoPhase === 'visible' ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
           }`}
         >
-          <div className="px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl bg-[#0b0f19]/80 backdrop-blur-md border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex flex-col items-center gap-1">
+          <div className="px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl bg-[#0b0f19]/92 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex flex-col items-center gap-1">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-[#3b82f6] shadow-[0_0_8px_#3b82f6]" />
               <span className="text-sm sm:text-base font-bold tracking-[0.18em] text-white drop-shadow-[0_2px_8px_rgba(59,130,246,0.5)] pl-[0.18em]">
@@ -999,7 +1385,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           aria-label="Se încarcă redarea"
           className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
         >
-          <div className="w-11 h-11 rounded-full bg-[#0b0f19]/65 backdrop-blur-sm border border-white/15 flex items-center justify-center shadow-lg">
+          <div className="w-11 h-11 rounded-full bg-[#0b0f19]/85 border border-white/15 flex items-center justify-center shadow-lg">
             <Loader2 className="w-5 h-5 animate-spin text-[#6ea1ff]" />
           </div>
         </div>
@@ -1007,7 +1393,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* 20s Preview Live Countdown Pill (non-intrusive top-right) */}
       {isPreviewLimited && !previewExpired && !isSuspended && (
-        <div className="absolute top-3 right-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#090C12]/85 backdrop-blur-md border border-[#38BDF8]/40 text-xs text-white shadow-lg">
+        <div className="absolute top-3 right-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#090C12]/92 border border-[#38BDF8]/40 text-xs text-white shadow-lg">
           <Clock className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
           <span className="tabular-nums font-semibold">
             Test gratuit: {previewRemaining}s
@@ -1236,7 +1622,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     type="button"
                     onClick={() => {
                       reconnectAttemptRef.current = 0;
-                      setRetryTick((t) => t + 1);
+                      setRetryState((prev) => ({
+                        key: activeChannelKey,
+                        tick: prev.key === activeChannelKey ? prev.tick + 1 : 1,
+                      }));
                     }}
                     className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#3b82f6] hover:bg-[#2563eb] text-white text-xs sm:text-sm font-medium transition-colors"
                   >
@@ -1247,9 +1636,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setForceProxy(true);
+                        markHostNeedsProxy(src);
+                        setForceProxyForKey(activeChannelKey);
                         reconnectAttemptRef.current = 0;
-                        setRetryTick((t) => t + 1);
+                        setRetryState((prev) => ({
+                          key: activeChannelKey,
+                          tick: prev.key === activeChannelKey ? prev.tick + 1 : 1,
+                        }));
                       }}
                       className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#121a2b] border border-[#1c2538] hover:border-[#3b82f6] text-xs sm:text-sm text-[#eef2f9] transition-colors"
                     >
@@ -1324,8 +1717,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             max={duration}
             value={currentTime}
             onChange={(e) => {
+              const nextVal = Number(e.target.value);
               const v = videoRef.current;
-              if (v) v.currentTime = Number(e.target.value);
+              if (v) v.currentTime = nextVal;
+              lastReportedTimeSecRef.current = Math.floor(nextVal);
+              setCurrentTime(nextVal);
             }}
             aria-label="Poziție redare"
             style={{ accentColor: '#3b82f6' }}
@@ -1382,6 +1778,46 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
 
           <div className="flex items-center gap-0.5 sm:gap-1 relative shrink-0">
+            {/* Visible Subtitles (CC) Toggle Button for VOD or when subtitles exist */}
+            {(!isLive || hasLoadedOverlaySub || subtitleTracks.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (hasLoadedOverlaySub) {
+                    setSubtitlesEnabled((prev) => !prev);
+                  } else if (subtitleTracks.length > 0) {
+                    const nextIdx = activeSubtitle >= 0 ? -1 : 0;
+                    setActiveSubtitle(nextIdx);
+                    if (hlsRef.current) {
+                      hlsRef.current.subtitleTrack = nextIdx;
+                      hlsRef.current.subtitleDisplay = nextIdx >= 0;
+                    }
+                  } else {
+                    setShowQualityMenu(false);
+                    setShowSettingsMenu(true);
+                  }
+                  revealControls();
+                }}
+                aria-label={hasAnySubActive ? 'Oprește subtitrarea' : 'Pornește subtitrarea'}
+                title={
+                  hasLoadedOverlaySub
+                    ? subtitlesEnabled
+                      ? 'Subtitrare activă (apasă pentru oprire)'
+                      : 'Subtitrare oprită (apasă pentru pornire)'
+                    : subtitleTracks.length > 0
+                    ? 'Comută subtitrarea'
+                    : 'Încarcă subtitrare (.srt / .vtt)'
+                }
+                className={`min-w-[44px] min-h-[44px] px-2 flex items-center justify-center rounded-lg transition-colors ${
+                  hasAnySubActive
+                    ? 'bg-[#3b82f6] text-white'
+                    : 'text-white hover:bg-white/15 active:bg-white/20'
+                }`}
+              >
+                <Captions className="w-5 h-5" />
+              </button>
+            )}
+
             {/* Visible Quality Selector Button (min 44px) */}
             <button
               type="button"
@@ -1595,22 +2031,69 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <label className="flex items-center gap-1.5 text-[#9aa7bd] mb-1">
-                    <Captions className="w-3.5 h-3.5" />
-                    Subtitrări (.srt / .vtt)
-                  </label>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-[#9aa7bd]">
+                      <Captions className="w-3.5 h-3.5" />
+                      Subtitrări (.srt / .vtt)
+                    </label>
+                    {hasLoadedOverlaySub && (
+                      <button
+                        type="button"
+                        onClick={() => setSubtitlesEnabled((v) => !v)}
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                          subtitlesEnabled
+                            ? 'bg-[#3b82f6] text-white'
+                            : 'bg-white/10 text-[#9aa7bd]'
+                        }`}
+                      >
+                        {subtitlesEnabled ? 'Pornite' : 'Oprite'}
+                      </button>
+                    )}
+                  </div>
+                  {subtitleStatusMsg && (
+                    <div className="text-[11px] text-emerald-300/90 leading-snug break-words">
+                      {subtitleStatusMsg}
+                    </div>
+                  )}
+                  {hasLoadedOverlaySub && (
+                    <div className="flex items-center justify-between gap-1.5 bg-[#0b0f19] border border-[#1c2538] rounded-lg px-2 py-1.5">
+                      <span className="text-[11px] text-[#9aa7bd]">Sincronizare:</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setSubtitleOffsetSec((s) => Math.round((s - 0.5) * 10) / 10)}
+                          className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white text-[11px] font-mono"
+                        >
+                          -0.5s
+                        </button>
+                        <span className="text-[11px] font-mono tabular-nums min-w-[38px] text-center text-white">
+                          {subtitleOffsetSec > 0 ? `+${subtitleOffsetSec}s` : `${subtitleOffsetSec}s`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSubtitleOffsetSec((s) => Math.round((s + 0.5) * 10) / 10)}
+                          className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white text-[11px] font-mono"
+                        >
+                          +0.5s
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {subtitleTracks.length > 0 && (
                     <select
                       value={activeSubtitle}
                       onChange={(e) => {
                         const idx = Number(e.target.value);
                         setActiveSubtitle(idx);
-                        if (hlsRef.current) hlsRef.current.subtitleTrack = idx;
+                        if (hlsRef.current) {
+                          hlsRef.current.subtitleTrack = idx;
+                          hlsRef.current.subtitleDisplay = idx >= 0;
+                        }
                       }}
-                      className="w-full h-10 px-2 mb-1.5 rounded-lg bg-[#0b0f19] border border-[#1c2538] text-xs"
+                      className="w-full h-10 px-2 rounded-lg bg-[#0b0f19] border border-[#1c2538] text-xs"
                     >
-                      <option value={-1}>Fără subtitrare</option>
+                      <option value={-1}>Fără subtitrare HLS</option>
                       {subtitleTracks.map((s) => (
                         <option key={s.index} value={s.index}>
                           {s.label}
@@ -1618,15 +2101,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       ))}
                     </select>
                   )}
-                  <input
-                    type="file"
-                    accept=".srt,.vtt"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleSubtitleUpload(f);
-                    }}
-                    className="w-full text-xs text-[#9aa7bd]"
-                  />
+                  <label className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#3b82f6]/15 hover:bg-[#3b82f6]/25 border border-[#3b82f6]/40 text-[#93c5fd] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                    <Captions className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {customSubName ? `Schimbă (${customSubName})` : 'Încarcă fișier .srt / .vtt'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleSubtitleUpload(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {customSubUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomSubUrl(null);
+                        setCustomSubName('');
+                        setSubtitleTrackBlobUrl(null);
+                        setOverlayCues([]);
+                        setSubtitleOffsetSec(0);
+                        setSubtitleStatusMsg(null);
+                      }}
+                      className="w-full py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 text-[11px] font-medium"
+                    >
+                      Elimină subtitrarea încărcată
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -1635,10 +2141,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       </div>
         </>
       )}
-      <PaymentGateModal
-        open={paymentModalOpen}
-        onClose={() => setPaymentModalOpen(false)}
-      />
+      {paymentModalOpen && (
+        <PaymentGateModal
+          open={paymentModalOpen}
+          onClose={() => setPaymentModalOpen(false)}
+        />
+      )}
     </div>
   );
 };
+
+export const VideoPlayer = memo(VideoPlayerInner);

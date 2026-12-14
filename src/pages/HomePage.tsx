@@ -23,6 +23,7 @@ import {
   parseChannelDisplay,
   type HomeCategoryChip,
 } from '@/lib/channelDisplay';
+import { isCartoonCategory } from '@/lib/vodCatalog';
 import type { ChannelItem, WatchlistStatus } from '@/types/siltv';
 
 const STATUS_LABEL: Record<WatchlistStatus, string> = {
@@ -146,7 +147,6 @@ export const HomePage: React.FC = () => {
     sources,
     channels,
     movies,
-    series,
     watchProgress,
     watchlist,
     loadingMedia,
@@ -163,7 +163,15 @@ export const HomePage: React.FC = () => {
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<HomeCategoryChip>('Toate');
 
-  const hasAnyContent = channels.length > 0 || movies.length > 0 || series.length > 0;
+  const hasAnyContent = channels.length > 0 || movies.length > 0;
+  const onlineMoviesCount = useMemo(
+    () => movies.filter((m) => !isCartoonCategory(m.group)).length,
+    [movies]
+  );
+  const cartoonsCount = useMemo(
+    () => movies.filter((m) => isCartoonCategory(m.group)).length,
+    [movies]
+  );
 
   // Build available Home category chips only when channel data actually contains categories
   const availableCategoryChips = useMemo<HomeCategoryChip[]>(() => {
@@ -185,25 +193,14 @@ export const HomePage: React.FC = () => {
     return channels.filter((ch) => matchHomeChannelCategory(ch.group) === effectiveCategory);
   }, [channels, effectiveCategory]);
 
-  // Resolve parent seriesId cleanly for both new records (with seriesId) and legacy `${seriesId}_${epId}` records
-  const resolveSeriesId = (rawItemId: string, explicitSeriesId?: string): string => {
-    if (explicitSeriesId) return explicitSeriesId;
-    const direct = series.find((s) => s.id === rawItemId);
-    if (direct) return direct.id;
-    const prefixMatch = series.find((s) => rawItemId.startsWith(`${s.id}_`));
-    if (prefixMatch) return prefixMatch.id;
-    return rawItemId;
-  };
-
-  // Dedicated Continue Watching list for movies & series (merges watchProgress + watching Watchlist entries)
+  // Dedicated Continue Watching list for movies & cartoons (merges watchProgress + watching Watchlist entries)
   const continueItems = useMemo<ContinueCardItem[]>(() => {
     const map = new Map<string, ContinueCardItem>();
 
     for (const w of watchProgress) {
-      if (w.mediaType !== 'movie' && w.mediaType !== 'series') continue;
+      if (w.mediaType !== 'movie') continue;
       if (w.completed || w.position <= 0) continue;
-      const canonicalId =
-        w.mediaType === 'series' ? resolveSeriesId(w.itemId, w.seriesId) : w.itemId;
+      const canonicalId = w.itemId;
       const dedupeKey = `${w.mediaType}:${canonicalId}`;
       const existing = map.get(dedupeKey);
       if (!existing || w.updatedAt > existing.updatedAt) {
@@ -213,10 +210,7 @@ export const HomePage: React.FC = () => {
           mediaType: w.mediaType,
           itemId: canonicalId,
           title: w.title,
-          subtitle:
-            w.mediaType === 'series' && w.seasonNumber && w.episodeNumber
-              ? `Sezonul ${w.seasonNumber} · Ep. ${w.episodeNumber}`
-              : w.subtitle,
+          subtitle: w.subtitle,
           poster: w.poster,
           position: w.position,
           duration: w.duration,
@@ -228,7 +222,7 @@ export const HomePage: React.FC = () => {
     }
 
     for (const wl of watchlist) {
-      if (wl.status !== 'watching') continue;
+      if (wl.status !== 'watching' || wl.mediaType !== 'movie') continue;
       const dedupeKey = `${wl.mediaType}:${wl.itemId}`;
       const existing = map.get(dedupeKey);
       if (!existing || wl.updatedAt > existing.updatedAt) {
@@ -238,10 +232,7 @@ export const HomePage: React.FC = () => {
           mediaType: wl.mediaType,
           itemId: wl.itemId,
           title: wl.title,
-          subtitle:
-            wl.mediaType === 'series' && wl.seasonNumber && wl.episodeNumber
-              ? `Sezonul ${wl.seasonNumber} · Ep. ${wl.episodeNumber}`
-              : wl.episodeTitle || wl.group,
+          subtitle: wl.episodeTitle || wl.group,
           poster: wl.poster,
           position: wl.position,
           duration: wl.duration,
@@ -253,29 +244,21 @@ export const HomePage: React.FC = () => {
     }
 
     return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [watchProgress, watchlist, series]);
+  }, [watchProgress, watchlist]);
 
   const recentVod = useMemo(
     () =>
-      [
-        ...movies.map((m) => ({
+      movies
+        .map((m) => ({
           id: m.id,
           type: 'movie' as const,
           title: m.title,
           poster: m.poster,
           meta: m.genre || m.group,
           addedAt: m.addedAt || 0,
-        })),
-        ...series.map((s) => ({
-          id: s.id,
-          type: 'series' as const,
-          title: s.title,
-          poster: s.poster,
-          meta: s.genre || s.group,
-          addedAt: s.addedAt || 0,
-        })),
-      ].sort((a, b) => b.addedAt - a.addedAt),
-    [movies, series]
+        }))
+        .sort((a, b) => b.addedAt - a.addedAt),
+    [movies]
   );
 
   // Ensure Watchlist row is included even for older persisted branding.homeRows configs
@@ -356,7 +339,7 @@ export const HomePage: React.FC = () => {
                 <div>
                   <h1 className="text-2xl font-semibold">Acasă</h1>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
-                    {channels.length} canale · {movies.length} filme · {series.length} seriale
+                    {channels.length} canale · {onlineMoviesCount} filme online · {cartoonsCount} desene
                     {watchlist.length > 0 ? ` · ${watchlist.length} în Watchlist` : ''}
                   </p>
                 </div>

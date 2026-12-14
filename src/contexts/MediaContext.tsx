@@ -254,7 +254,25 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const channelHealthRef = useRef(channelHealth);
   channelHealthRef.current = channelHealth;
+  const healthPersistTimerRef = useRef<number | null>(null);
   const isCheckingRef = useRef(false);
+
+  const schedulePersistChannelHealth = useCallback((next: Record<string, ChannelHealthEntry>) => {
+    if (healthPersistTimerRef.current) window.clearTimeout(healthPersistTimerRef.current);
+    healthPersistTimerRef.current = window.setTimeout(() => {
+      healthPersistTimerRef.current = null;
+      safeStorage.set('channel_health_v1', next);
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (healthPersistTimerRef.current) {
+        window.clearTimeout(healthPersistTimerRef.current);
+        safeStorage.set('channel_health_v1', channelHealthRef.current);
+      }
+    };
+  }, []);
 
   // Load IndexedDB cache on boot (including 24-hour EPG cache)
   useEffect(() => {
@@ -487,28 +505,44 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const reportChannelHealth = useCallback(
     (channelId: string, name: string, status: 'online' | 'offline', error?: string) => {
+      const now = Date.now();
       const prevEntry = channelHealthRef.current[channelId];
+      // Skip redundant state updates & localStorage writes when channel is already recently marked online
+      if (
+        status === 'online' &&
+        prevEntry?.status === 'online' &&
+        now - (prevEntry.checkedAt || 0) < 60_000
+      ) {
+        return;
+      }
       if (status === 'online' && prevEntry?.status === 'offline') {
-        setLastRecoveredChannel({ id: channelId, name, at: Date.now() });
+        setLastRecoveredChannel({ id: channelId, name, at: now });
       }
       setChannelHealth((prev) => {
         const existing = prev[channelId];
+        if (
+          status === 'online' &&
+          existing?.status === 'online' &&
+          now - (existing.checkedAt || 0) < 60_000
+        ) {
+          return prev;
+        }
         const nextEntry: ChannelHealthEntry =
           status === 'online'
-            ? { status: 'online', checkedAt: Date.now(), failCount: 0 }
+            ? { status: 'online', checkedAt: now, failCount: 0 }
             : {
                 status: 'offline',
-                checkedAt: Date.now(),
+                checkedAt: now,
                 failCount: (existing?.failCount || 0) + 1,
                 error: error || existing?.error,
               };
         const next = { ...prev, [channelId]: nextEntry };
         channelHealthRef.current = next;
-        safeStorage.set('channel_health_v1', next);
+        schedulePersistChannelHealth(next);
         return next;
       });
     },
-    []
+    [schedulePersistChannelHealth]
   );
 
   const checkChannelsBatch = useCallback(
@@ -875,13 +909,27 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const getCurrentAndNextPrograms = useCallback(
     (ch: ChannelItem) => {
       const progs = getProgramsForChannel(ch);
+      const len = progs.length;
+      if (len === 0) return { current: null, next: [] };
       const now = Date.now();
-      const idx = progs.findIndex((p) => p.start <= now && p.stop > now);
-      if (idx >= 0) {
-        return { current: progs[idx], next: progs.slice(idx + 1, idx + 4) };
+      // Binary search on start-sorted EPG list (O(log n) instead of linear scan)
+      let lo = 0;
+      let hi = len - 1;
+      let candidate = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (progs[mid].start <= now) {
+          candidate = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
       }
-      const upcoming = progs.filter((p) => p.start > now).slice(0, 3);
-      return { current: null, next: upcoming };
+      if (candidate >= 0 && progs[candidate].stop > now) {
+        return { current: progs[candidate], next: progs.slice(candidate + 1, candidate + 4) };
+      }
+      const nextStart = candidate + 1;
+      return { current: null, next: nextStart < len ? progs.slice(nextStart, nextStart + 3) : [] };
     },
     [getProgramsForChannel]
   );
@@ -1145,11 +1193,34 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (input.trailerUrl?.trim()) payload.trailerUrl = input.trailerUrl.trim().slice(0, 500);
       if (input.subtitleUrl?.trim()) payload.subtitleUrl = input.subtitleUrl.trim().slice(0, 1000);
 
+      // Sync subtitle mapping on server so playback always resolves subtitles even if Firestore rules haven't been redeployed yet
+      if (input.subtitleUrl !== undefined) {
+        const token = await getIdToken().catch(() => null);
+        await fetch('/api/subtitles/bind', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            movieId: rawId,
+            movieUrl: cleanUrl,
+            subtitleUrl: input.subtitleUrl.trim(),
+          }),
+        }).catch(() => {});
+      }
+
       try {
         await setDoc(doc(db, 'defaultMovies', rawId), payload);
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `defaultMovies/${rawId}`);
-        throw err;
+        if ('subtitleUrl' in payload) {
+          const cleanPayload = { ...payload };
+          delete cleanPayload.subtitleUrl;
+          await setDoc(doc(db, 'defaultMovies', rawId), cleanPayload);
+        } else {
+          handleFirestoreError(err, OperationType.WRITE, `defaultMovies/${rawId}`);
+          throw err;
+        }
       }
 
       return {
@@ -2087,6 +2158,19 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const profileFavorites = useMemo(
+    () => favorites.filter((f) => f.profileId === profileId),
+    [favorites, profileId]
+  );
+  const profileWatchProgress = useMemo(
+    () => watchProgress.filter((w) => w.profileId === profileId),
+    [watchProgress, profileId]
+  );
+  const profileWatchlist = useMemo(
+    () => watchlist.filter((w) => w.profileId === profileId),
+    [watchlist, profileId]
+  );
+
   return (
     <MediaContext.Provider
       value={{
@@ -2102,9 +2186,9 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         epgError,
         epgSourceUrl,
         epgLastUpdated,
-        favorites: favorites.filter((f) => f.profileId === profileId),
-        watchProgress: watchProgress.filter((w) => w.profileId === profileId),
-        watchlist: watchlist.filter((w) => w.profileId === profileId),
+        favorites: profileFavorites,
+        watchProgress: profileWatchProgress,
+        watchlist: profileWatchlist,
         loadingMedia,
         importProgress,
         channelHealth,

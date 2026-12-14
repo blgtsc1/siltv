@@ -40,8 +40,8 @@ const CATEGORY_OPTIONS: Array<{
 
 const QUICK_ROUTES = [
   { label: 'Sport & Digi Sport', path: '/sport' },
-  { label: 'Filme', path: '/movies' },
-  { label: 'Seriale', path: '/series' },
+  { label: 'Filme Online', path: '/movies' },
+  { label: 'Desene', path: '/desene' },
   { label: 'TV Live', path: '/live' },
   { label: 'Addon TV', path: '/addons' },
   { label: 'Abonamente', path: '/plans' },
@@ -374,7 +374,7 @@ export const AdminPushSection: React.FC<AdminPushSectionProps> = ({ onNotify }) 
             maxLength={500}
             value={targetUrl}
             onChange={(e) => setTargetUrl(e.target.value)}
-            placeholder="/sport, /movies, /series, /addons..."
+            placeholder="/sport, /movies, /desene, /addons..."
             className="w-full h-10 px-3.5 rounded-xl bg-[var(--bg-card)] border border-white/10 text-sm font-mono focus:outline-none focus:border-[#38BDF8]"
           />
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">

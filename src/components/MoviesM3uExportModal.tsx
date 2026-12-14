@@ -246,7 +246,7 @@ export const MoviesM3uExportModal: React.FC<MoviesM3uExportModalProps> = ({
 
   const slug =
     categoryLabel === 'Toate'
-      ? 'filme-desene'
+      ? 'filme-online'
       : categoryLabel
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
@@ -430,7 +430,7 @@ export const MoviesM3uExportModal: React.FC<MoviesM3uExportModalProps> = ({
       className="fixed inset-0 z-[95] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label="Export listă M3U Filme și Desene"
+      aria-label="Export listă M3U Filme Online"
     >
       <div className="w-full max-w-2xl bg-[#0D111A] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4 my-6 shadow-2xl">
         {/* Header */}

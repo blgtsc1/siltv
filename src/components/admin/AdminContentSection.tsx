@@ -41,6 +41,12 @@ import {
   normalizeChannelNameKey,
   normalizeChannelUrl,
 } from '@/lib/channelCatalog';
+import {
+  CARTOON_CATEGORY_PRESETS,
+  isCartoonCategory,
+  ONLINE_MOVIE_CATEGORY_PRESETS,
+  ONLINE_SERIES_CATEGORY_PRESETS,
+} from '@/lib/vodCatalog';
 import type {
   DefaultCategoryData,
   DefaultChannelData,
@@ -50,27 +56,10 @@ import type {
   DefaultSeriesEpisode,
 } from '@/types/siltv';
 
-type ContentSubTab = 'live' | 'movies' | 'series';
+type ContentSubTab = 'live' | 'movies' | 'cartoons' | 'series';
 
-const MOVIE_CATEGORY_PRESETS = [
-  'Filme',
-  'Desene',
-  'Animație',
-  'Documentare',
-  'Acțiune',
-  'Comedie',
-  'Familie',
-];
-
-const SERIES_CATEGORY_PRESETS = [
-  'Seriale',
-  'Desene',
-  'Anime',
-  'Documentare',
-  'Familie',
-  'Dramă',
-  'Comedie',
-];
+const MOVIE_CATEGORY_PRESETS = ONLINE_MOVIE_CATEGORY_PRESETS;
+const SERIES_CATEGORY_PRESETS = ONLINE_SERIES_CATEGORY_PRESETS;
 
 function buildCleanMovieDoc(
   data: Omit<DefaultMovieData, 'updatedAt'> & { id: string }
@@ -148,10 +137,10 @@ export const AdminContentSection: React.FC = () => {
   const [movieSearch, setMovieSearch] = useState('');
   const [movieCatFilter, setMovieCatFilter] = useState('Toate');
   const [editingMovieId, setEditingMovieId] = useState<string | null>(null);
-  const [movieImportGroup, setMovieImportGroup] = useState('Filme');
+  const [movieImportGroup, setMovieImportGroup] = useState('Filme Online');
   const [movieForm, setMovieForm] = useState({
     title: '',
-    group: 'Filme',
+    group: 'Filme Online',
     url: '',
     poster: '',
     year: '',
@@ -920,11 +909,13 @@ export const AdminContentSection: React.FC = () => {
     }
   };
 
-  const resetMovieForm = () => {
+  const resetMovieForm = (defaultGroupOverride?: string) => {
+    const defaultGrp =
+      defaultGroupOverride || (subTab === 'cartoons' ? 'Desene' : 'Filme Online');
     setEditingMovieId(null);
     setMovieForm({
       title: '',
-      group: 'Filme',
+      group: defaultGrp,
       url: '',
       poster: '',
       year: '',
@@ -944,10 +935,11 @@ export const AdminContentSection: React.FC = () => {
     if (!movieForm.title.trim() || !movieForm.url.trim()) return;
     const existing = editingMovieId ? movies.find((m) => m.id === editingMovieId) : null;
     const id = editingMovieId || `mov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const defaultGrp = subTab === 'cartoons' ? 'Desene' : 'Filme Online';
     const payload = buildCleanMovieDoc({
       id,
       title: movieForm.title,
-      group: movieForm.group || 'Filme',
+      group: movieForm.group || defaultGrp,
       url: movieForm.url,
       poster: movieForm.poster,
       year: movieForm.year,
@@ -1087,21 +1079,34 @@ export const AdminContentSection: React.FC = () => {
     }
   };
 
+  const onlineMoviesList = useMemo(
+    () => movies.filter((m) => !isCartoonCategory(m.group)),
+    [movies]
+  );
+
+  const cartoonMoviesList = useMemo(
+    () => movies.filter((m) => isCartoonCategory(m.group)),
+    [movies]
+  );
+
+  const activeMovieCollection = subTab === 'cartoons' ? cartoonMoviesList : onlineMoviesList;
+
   const movieCategories = useMemo(() => {
-    const set = new Set<string>(movies.map((m) => m.group || 'Filme'));
+    const fallback = subTab === 'cartoons' ? 'Desene' : 'Filme Online';
+    const set = new Set<string>(activeMovieCollection.map((m) => m.group || fallback));
     return ['Toate', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'ro'))];
-  }, [movies]);
+  }, [activeMovieCollection, subTab]);
 
   const filteredMovies = useMemo(() => {
     const q = movieSearch.trim().toLowerCase();
-    return movies.filter((m) => {
+    return activeMovieCollection.filter((m) => {
       if (movieCatFilter !== 'Toate' && m.group !== movieCatFilter) return false;
       if (q && !m.title.toLowerCase().includes(q) && !(m.group || '').toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [movies, movieCatFilter, movieSearch]);
+  }, [activeMovieCollection, movieCatFilter, movieSearch]);
 
   // --- SERIES & CARTOON SERIES HANDLERS ---
   const resetSeriesForm = () => {
@@ -1261,25 +1266,41 @@ export const AdminContentSection: React.FC = () => {
     }
   };
 
+  const onlineSeriesList = useMemo(
+    () => seriesList.filter((s) => !isCartoonCategory(s.group)),
+    [seriesList]
+  );
+
   const seriesCategories = useMemo(() => {
-    const set = new Set<string>(seriesList.map((s) => s.group || 'Seriale'));
+    const set = new Set<string>(onlineSeriesList.map((s) => s.group || 'Seriale'));
     return ['Toate', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'ro'))];
-  }, [seriesList]);
+  }, [onlineSeriesList]);
 
   const filteredSeries = useMemo(() => {
     const q = seriesSearch.trim().toLowerCase();
-    return seriesList.filter((s) => {
+    return onlineSeriesList.filter((s) => {
       if (seriesCatFilter !== 'Toate' && s.group !== seriesCatFilter) return false;
       if (q && !s.title.toLowerCase().includes(q) && !(s.group || '').toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [seriesList, seriesCatFilter, seriesSearch]);
+  }, [onlineSeriesList, seriesCatFilter, seriesSearch]);
+
+  const switchMovieSubTab = (target: 'movies' | 'cartoons') => {
+    const nextDefault = target === 'cartoons' ? 'Desene' : 'Filme Online';
+    setSubTab(target);
+    setMovieCatFilter('Toate');
+    setMovieSearch('');
+    setMovieImportGroup(nextDefault);
+    if (!editingMovieId) {
+      setMovieForm((prev) => ({ ...prev, group: nextDefault }));
+    }
+  };
 
   return (
     <div className="space-y-6 text-xs">
-      {/* Sub-navigation separating Live TV from Movies/Cartoons and Series */}
+      {/* Sub-navigation separating Live TV, Filme Online, and Desene */}
       <div className="bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -1297,7 +1318,7 @@ export const AdminContentSection: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setSubTab('movies')}
+            onClick={() => switchMovieSubTab('movies')}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-medium transition-colors ${
               subTab === 'movies'
                 ? 'bg-[var(--accent)] text-white'
@@ -1305,25 +1326,25 @@ export const AdminContentSection: React.FC = () => {
             }`}
           >
             <Film className="w-4 h-4" />
-            <span>Filme, Desene & VOD ({movies.length})</span>
+            <span>Filme Online ({onlineMoviesList.length})</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setSubTab('series')}
+            onClick={() => switchMovieSubTab('cartoons')}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-medium transition-colors ${
-              subTab === 'series'
+              subTab === 'cartoons'
                 ? 'bg-[var(--accent)] text-white'
                 : 'bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Clapperboard className="w-4 h-4" />
-            <span>Seriale & Desene Seriale ({seriesList.length})</span>
+            <Sparkles className="w-4 h-4" />
+            <span>Desene ({cartoonMoviesList.length})</span>
           </button>
         </div>
 
         <span className="text-[11px] text-[var(--text-secondary)] px-2">
-          Televiziunea Live este complet separată de catalogul de Filme, Seriale și Desene.
+          Secțiuni complet separate: Live TV, Filme Online și Desene.
         </span>
       </div>
 
@@ -2037,17 +2058,31 @@ export const AdminContentSection: React.FC = () => {
         </div>
       )}
 
-      {/* ==================== TAB 2: FILME, DESENE & VOD ==================== */}
-      {subTab === 'movies' && (
+      {/* ==================== TAB 2 & 3: FILME ONLINE / DESENE ==================== */}
+      {(subTab === 'movies' || subTab === 'cartoons') && (
         <div className="space-y-6">
           <div className="bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold">
-                  {editingMovieId ? 'Editează Film / Desen' : 'Adaugă Film, Desen Animat sau Documentar'}
+                  {subTab === 'cartoons'
+                    ? editingMovieId
+                      ? 'Editează Desen Animat'
+                      : 'Adaugă Desen Animat'
+                    : editingMovieId
+                    ? 'Editează Film Online'
+                    : 'Adaugă Film Online'}
                 </h2>
                 <p className="text-[var(--text-secondary)]">
-                  Aceste titluri apar în secțiunea <strong>Filme</strong> a utilizatorilor (separate de Televiziune Live).
+                  {subTab === 'cartoons' ? (
+                    <>
+                      Aceste titluri apar în categoria separată <strong>Desene</strong> (<code>/desene</code>).
+                    </>
+                  ) : (
+                    <>
+                      Aceste titluri apar în categoria separată <strong>Filme Online</strong> (<code>/movies</code>).
+                    </>
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2057,7 +2092,7 @@ export const AdminContentSection: React.FC = () => {
                   className="h-9 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                   title="Categoria în care se importă fișierul M3U"
                 >
-                  {MOVIE_CATEGORY_PRESETS.map((c) => (
+                  {(subTab === 'cartoons' ? CARTOON_CATEGORY_PRESETS : MOVIE_CATEGORY_PRESETS).map((c) => (
                     <option key={c} value={c}>
                       Import în: {c}
                     </option>
@@ -2084,7 +2119,7 @@ export const AdminContentSection: React.FC = () => {
               {/* Quick Category Preset Buttons */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[var(--text-secondary)] mr-1">Tip / Categorie rapidă:</span>
-                {MOVIE_CATEGORY_PRESETS.map((preset) => (
+                {(subTab === 'cartoons' ? CARTOON_CATEGORY_PRESETS : MOVIE_CATEGORY_PRESETS).map((preset) => (
                   <button
                     key={preset}
                     type="button"
@@ -2106,7 +2141,7 @@ export const AdminContentSection: React.FC = () => {
                   required
                   value={movieForm.title}
                   onChange={(e) => setMovieForm({ ...movieForm, title: e.target.value })}
-                  placeholder="Titlu film / desen *"
+                  placeholder={subTab === 'cartoons' ? 'Titlu desen animat *' : 'Titlu film online *'}
                   className="sm:col-span-2 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                 />
                 <input
@@ -2114,7 +2149,7 @@ export const AdminContentSection: React.FC = () => {
                   required
                   value={movieForm.group}
                   onChange={(e) => setMovieForm({ ...movieForm, group: e.target.value })}
-                  placeholder="Categorie (ex: Filme, Desene)"
+                  placeholder={subTab === 'cartoons' ? 'Categorie (ex: Desene, Animație)' : 'Categorie (ex: Filme Online, Acțiune)'}
                   className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                 />
                 <input
@@ -2229,12 +2264,16 @@ export const AdminContentSection: React.FC = () => {
                   className="h-9 px-5 rounded-xl bg-[var(--accent)] text-white font-medium inline-flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {editingMovieId ? 'Salvează modificările' : 'Adaugă film / desen'}
+                  {editingMovieId
+                    ? 'Salvează modificările'
+                    : subTab === 'cartoons'
+                    ? 'Adaugă desen'
+                    : 'Adaugă film online'}
                 </button>
                 {editingMovieId && (
                   <button
                     type="button"
-                    onClick={resetMovieForm}
+                    onClick={() => resetMovieForm()}
                     className="h-9 px-4 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                   >
                     Anulează editarea
@@ -2269,7 +2308,7 @@ export const AdminContentSection: React.FC = () => {
                   type="search"
                   value={movieSearch}
                   onChange={(e) => setMovieSearch(e.target.value)}
-                  placeholder="Caută în filme/desene..."
+                  placeholder={subTab === 'cartoons' ? 'Caută în desene...' : 'Caută în filme online...'}
                   className="h-8 pl-8 pr-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                 />
               </div>
@@ -2277,7 +2316,9 @@ export const AdminContentSection: React.FC = () => {
 
             {filteredMovies.length === 0 ? (
               <p className="text-[var(--text-secondary)] py-6 text-center">
-                Nu există filme sau desene adăugate încă. Folosește formularul de mai sus pentru a adăuga primul titlu.
+                {subTab === 'cartoons'
+                  ? 'Nu există desene adăugate încă. Folosește formularul de mai sus pentru a adăuga primul desen.'
+                  : 'Nu există filme online adăugate încă. Folosește formularul de mai sus pentru a adăuga primul film.'}
               </p>
             ) : (
               <div className="space-y-2">
@@ -2357,13 +2398,13 @@ export const AdminContentSection: React.FC = () => {
         </div>
       )}
 
-      {/* ==================== TAB 3: SERIALE & DESENE SERIALE ==================== */}
+      {/* ==================== TAB 4: SERIALE ==================== */}
       {subTab === 'series' && (
         <div className="space-y-6">
           <div className="bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-2xl p-5 space-y-4">
             <div>
               <h2 className="text-base font-semibold">
-                {editingSeriesId ? 'Editează Serial / Desen Serial' : 'Adaugă Serial sau Desene pe Episoade'}
+                {editingSeriesId ? 'Editează Serial' : 'Adaugă Serial pe Episoade'}
               </h2>
               <p className="text-[var(--text-secondary)]">
                 Creează serialul mai întâi, apoi adaugă sezoanele și episoadele direct din lista de mai jos.
@@ -2395,7 +2436,7 @@ export const AdminContentSection: React.FC = () => {
                   required
                   value={seriesForm.title}
                   onChange={(e) => setSeriesForm({ ...seriesForm, title: e.target.value })}
-                  placeholder="Titlu serial / desene *"
+                  placeholder="Titlu serial *"
                   className="sm:col-span-2 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                 />
                 <input
@@ -2403,7 +2444,7 @@ export const AdminContentSection: React.FC = () => {
                   required
                   value={seriesForm.group}
                   onChange={(e) => setSeriesForm({ ...seriesForm, group: e.target.value })}
-                  placeholder="Categorie (ex: Seriale, Desene)"
+                  placeholder="Categorie (ex: Seriale, Dramă)"
                   className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                 />
                 <input
@@ -2500,7 +2541,7 @@ export const AdminContentSection: React.FC = () => {
                   type="search"
                   value={seriesSearch}
                   onChange={(e) => setSeriesSearch(e.target.value)}
-                  placeholder="Caută serial / desene..."
+                  placeholder="Caută serial..."
                   className="h-8 pl-8 pr-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
                 />
               </div>
@@ -2508,7 +2549,7 @@ export const AdminContentSection: React.FC = () => {
 
             {filteredSeries.length === 0 ? (
               <p className="text-[var(--text-secondary)] py-6 text-center">
-                Nu există seriale sau desene seriale adăugate încă.
+                Nu există seriale adăugate încă.
               </p>
             ) : (
               <div className="space-y-3">

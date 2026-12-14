@@ -17,7 +17,7 @@ const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m
 const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })));
 const LiveTvPage = lazy(() => import('@/pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
 const MoviesPage = lazy(() => import('@/pages/MoviesPage').then((m) => ({ default: m.MoviesPage })));
-const SeriesPage = lazy(() => import('@/pages/SeriesPage').then((m) => ({ default: m.SeriesPage })));
+const CartoonsPage = lazy(() => import('@/pages/CartoonsPage').then((m) => ({ default: m.CartoonsPage })));
 const EpgPage = lazy(() => import('@/pages/EpgPage').then((m) => ({ default: m.EpgPage })));
 const AddonsPage = lazy(() => import('@/pages/AddonsPage').then((m) => ({ default: m.AddonsPage })));
 const SourcesPage = lazy(() => import('@/pages/SourcesPage').then((m) => ({ default: m.SourcesPage })));
@@ -190,21 +190,15 @@ const AppRoutes: React.FC = () => {
         }
       />
       <Route
-        path="/series"
+        path="/desene"
         element={
           <ShellRoute>
-            <SeriesPage />
+            <CartoonsPage />
           </ShellRoute>
         }
       />
-      <Route
-        path="/series/:seriesId"
-        element={
-          <ShellRoute>
-            <SeriesPage />
-          </ShellRoute>
-        }
-      />
+      <Route path="/series" element={<Navigate to="/movies" replace />} />
+      <Route path="/series/:seriesId" element={<Navigate to="/movies" replace />} />
       <Route
         path="/epg"
         element={

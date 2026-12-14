@@ -20,7 +20,24 @@ export function detectStreamFormat(url: string): StreamFormat {
   return 'hls';
 }
 
-const proxiedHosts = new Set<string>();
+const PROXIED_HOSTS_KEY = 'siltv_proxied_hosts_v1';
+
+function loadProxiedHosts(): Set<string> {
+  try {
+    if (typeof sessionStorage === 'undefined') return new Set<string>();
+    const raw = sessionStorage.getItem(PROXIED_HOSTS_KEY);
+    if (!raw) return new Set<string>();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set<string>(parsed.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 200));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return new Set<string>();
+}
+
+const proxiedHosts = loadProxiedHosts();
 
 function extractHostKey(rawUrl: string): string | null {
   try {
@@ -33,7 +50,19 @@ function extractHostKey(rawUrl: string): string | null {
 
 export function markHostNeedsProxy(rawUrl: string): void {
   const host = extractHostKey(rawUrl);
-  if (host) proxiedHosts.add(host);
+  if (!host || proxiedHosts.has(host)) return;
+  if (proxiedHosts.size >= 200) {
+    const first = proxiedHosts.values().next().value;
+    if (first) proxiedHosts.delete(first);
+  }
+  proxiedHosts.add(host);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PROXIED_HOSTS_KEY, JSON.stringify(Array.from(proxiedHosts)));
+    }
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function hostNeedsProxy(rawUrl: string): boolean {

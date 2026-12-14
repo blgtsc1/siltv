@@ -119,6 +119,8 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
   const [deletingSelected, setDeletingSelected] = useState(false);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const pendingScrollTopRef = useRef(0);
   const digitTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const activeChannelIdRef = useRef(activeChannelId);
@@ -167,7 +169,17 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (digitTimerRef.current) window.clearTimeout(digitTimerRef.current);
+      if (scrollRafRef.current) window.cancelAnimationFrame(scrollRafRef.current);
     };
+  }, []);
+
+  const handleListScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    pendingScrollTopRef.current = e.currentTarget.scrollTop;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      setScrollTop(pendingScrollTopRef.current);
+    });
   }, []);
 
   const hasChannels = channels.length > 0;
@@ -594,6 +606,21 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
     [validatedPlayerChannel]
   );
 
+  const handleNextChannel = useCallback(() => stepChannel(1), [stepChannel]);
+  const handlePrevChannel = useCallback(() => stepChannel(-1), [stepChannel]);
+  const handlePlayerStreamStatus = useCallback(
+    (st: 'online' | 'offline', reason?: string) => {
+      if (!validatedPlayerChannel) return;
+      reportChannelHealth(
+        validatedPlayerChannel.id,
+        validatedPlayerChannel.name,
+        st,
+        reason
+      );
+    },
+    [validatedPlayerChannel, reportChannelHealth]
+  );
+
   // Pick 2 online alternative channels for the player error state
   const alternativeChannels = useMemo(() => {
     if (!validatedPlayerChannel) return [];
@@ -703,16 +730,9 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
                     isLive
                     alternativeChannels={alternativeChannels}
                     className="max-h-[34dvh] sm:max-h-[40dvh] lg:max-h-[calc(100dvh-250px)] mx-auto rounded-none sm:rounded-2xl"
-                    onNextChannel={() => stepChannel(1)}
-                    onPrevChannel={() => stepChannel(-1)}
-                    onStreamStatus={(st, reason) =>
-                      reportChannelHealth(
-                        validatedPlayerChannel.id,
-                        validatedPlayerChannel.name,
-                        st,
-                        reason
-                      )
-                    }
+                    onNextChannel={handleNextChannel}
+                    onPrevChannel={handlePrevChannel}
+                    onStreamStatus={handlePlayerStreamStatus}
                   />
                 </div>
 
@@ -816,7 +836,7 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
 
                 {/* Desktop (>=1024px) Now Playing & Upcoming EPG */}
                 <div className="hidden lg:flex lg:flex-col gap-3 min-h-0 overflow-y-auto overflow-x-hidden px-1.5 py-1">
-                  <div className="bg-[#121a2b] border border-[#1c2538] hover:border-[#3b82f6]/50 rounded-2xl p-4 xl:p-5 flex flex-wrap items-center justify-between gap-4 shrink-0 transform-gpu will-change-transform transition-all duration-200 ease-out hover:scale-[1.02] motion-reduce:hover:scale-100 motion-reduce:transition-none">
+                  <div className="bg-[#121a2b] border border-[#1c2538] hover:border-[#3b82f6]/50 rounded-2xl p-4 xl:p-5 flex flex-wrap items-center justify-between gap-4 shrink-0 transition-colors duration-150">
                     <div className="space-y-1 min-w-0 flex-1">
                       {currentProg ? (
                         <>
@@ -946,7 +966,7 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
                       {nextProgs.slice(0, 3).map((np) => (
                         <div
                           key={np.id}
-                          className="p-3.5 rounded-xl bg-[#121a2b] border border-[#1c2538] hover:border-[#3b82f6]/60 space-y-1 transform-gpu will-change-transform transition-all duration-200 ease-out hover:scale-[1.02] motion-reduce:hover:scale-100 motion-reduce:transition-none"
+                          className="p-3.5 rounded-xl bg-[#121a2b] border border-[#1c2538] hover:border-[#3b82f6]/60 space-y-1 transition-colors duration-150"
                         >
                           <div className="text-xs text-[#6ea1ff] tabular-nums font-medium">
                             {formatClockRange(np.start, np.stop)}
@@ -1221,7 +1241,7 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
 
             <div
               ref={listRef}
-              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+              onScroll={handleListScroll}
               className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden relative [overflow-anchor:none]"
             >
               {filteredChannels.length === 0 ? (
@@ -1272,7 +1292,7 @@ export const LiveTvPage: React.FC<LiveTvPageProps> = ({ initialGenre }) => {
                           right: 0,
                           height: ROW_HEIGHT,
                         }}
-                        className={`pl-2 pr-2.5 flex items-center gap-2 border-b border-[#1c2538]/70 border-l-[3px] transform-gpu hover:will-change-transform transition-all duration-200 ease-out hover:scale-[1.02] hover:z-10 motion-reduce:hover:scale-100 motion-reduce:transition-none ${
+                        className={`pl-2 pr-2.5 flex items-center gap-2 border-b border-[#1c2538]/70 border-l-[3px] transition-colors duration-150 ${
                           selectionMode && isSelected
                             ? 'bg-red-500/12 border-l-red-500'
                             : isActive

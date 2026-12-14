@@ -273,7 +273,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as UserPreferences;
-          setPreferences((prev) => ({ ...prev, ...data }));
+          setPreferences((prev) => {
+            const merged = { ...prev, ...data };
+            if (
+              prev.lastChannelId === merged.lastChannelId &&
+              prev.proxyMode === merged.proxyMode &&
+              prev.theme === merged.theme &&
+              prev.uiScale === merged.uiScale &&
+              prev.accentColor === merged.accentColor &&
+              prev.epgOffsetHours === merged.epgOffsetHours &&
+              prev.resumeLastChannel === merged.resumeLastChannel &&
+              prev.updatedAt === merged.updatedAt
+            ) {
+              return prev;
+            }
+            return merged;
+          });
           safeStorage.set('preferences', data);
         }
       },

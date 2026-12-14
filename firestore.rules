@@ -243,7 +243,7 @@ service cloud.firestore {
 
     function isValidDefaultMovie(data) {
       return data.keys().hasAll(['id', 'title', 'group', 'url', 'enabled', 'order', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'title', 'poster', 'group', 'url', 'year', 'rating', 'duration', 'genre', 'plot', 'cast', 'director', 'trailerUrl', 'enabled', 'order', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'poster', 'group', 'url', 'year', 'rating', 'duration', 'genre', 'plot', 'cast', 'director', 'trailerUrl', 'subtitleUrl', 'enabled', 'order', 'updatedAt'])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && (!('poster' in data) || (data.poster is string && data.poster.size() <= 2000))
@@ -257,6 +257,7 @@ service cloud.firestore {
         && (!('cast' in data) || (data.cast is string && data.cast.size() <= 1000))
         && (!('director' in data) || (data.director is string && data.director.size() <= 300))
         && (!('trailerUrl' in data) || (data.trailerUrl is string && data.trailerUrl.size() <= 500))
+        && (!('subtitleUrl' in data) || (data.subtitleUrl is string && data.subtitleUrl.size() <= 1000))
         && data.enabled is bool
         && (data.order is int || data.order is float)
         && data.updatedAt is timestamp;

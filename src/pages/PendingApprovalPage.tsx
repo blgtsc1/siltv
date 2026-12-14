@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Clock, Lock, Mail, RefreshCw, Tv, Film, Clapperboard, Calendar } from 'lucide-react';
+import { CheckCircle2, Clock, Lock, Mail, RefreshCw, Tv, Film, Sparkles, Calendar } from 'lucide-react';
 import { Header } from '@/components/Header';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAppConfig } from '@/contexts/AppConfigContext';
@@ -49,9 +49,9 @@ export const PendingApprovalPage: React.FC = () => {
 
   const lockedSections = [
     { label: 'Live TV', icon: Tv },
-    { label: 'Filme', icon: Film },
-    { label: 'Seriale', icon: Clapperboard },
-    { label: 'Ghid TV', icon: Calendar },
+    { label: 'Filme Online', icon: Film },
+    { label: 'Desene', icon: Sparkles },
+    { label: 'Ghid EPG', icon: Calendar },
   ];
 
   return (
