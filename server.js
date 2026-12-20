@@ -2857,6 +2857,82 @@ app.get('/api/subtitles/:fileName', (req, res) => {
 });
 // === SILTV SUBTITLES UPLOAD END ===
 
+// === SILTV -> ZONAFILME SYNC RELAY START ===
+app.post('/api/admin/sync-zonafilme', requireAuth, requireAdmin, express.json({ limit: '10mb' }), async (req, res) => {
+  const syncUrl = String(process.env.ZONAFILME_SYNC_URL || '').trim();
+  if (!syncUrl) {
+    return res.status(200).json({ ok: false, skipped: true, message: 'ZONAFILME_SYNC_URL nu este configurat.' });
+  }
+
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (!authHeader.toLowerCase().startsWith('bearer ')) {
+    return res.status(401).json({ error: 'Token Firebase Admin necesar pentru sincronizare.' });
+  }
+
+  const incomingList = Array.isArray(req.body?.movies)
+    ? req.body.movies.slice(0, 100)
+    : req.body?.movie && typeof req.body.movie === 'object'
+    ? [req.body.movie]
+    : [];
+
+  if (incomingList.length === 0) {
+    return res.status(400).json({ error: 'Niciun film primit pentru sincronizare.' });
+  }
+
+  const subMap = readSubMap();
+  const enrichedMovies = incomingList.map((m) => {
+    const item = { ...m };
+    const mid = normSubMovieId(item.id);
+    const murl = normSubMovieUrl(item.url || item.watchUrl);
+    const rawSubUrl =
+      String(item.subtitleUrl || '').trim() ||
+      (mid && subMap.byId[mid]) ||
+      lookupSubByUrl(subMap.byUrl, murl) ||
+      '';
+
+    const localSubMatch = rawSubUrl.match(/^\/api\/subtitles\/([a-zA-Z0-9._-]+\.vtt)(?:\?.*)?$/);
+    if (localSubMatch && localSubMatch[1]) {
+      try {
+        const fullSubPath = _ytPath.join(SUBTITLES_DIR, localSubMatch[1]);
+        if (_ytFs.existsSync(fullSubPath)) {
+          const buf = _ytFs.readFileSync(fullSubPath);
+          if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+            item.subtitleVttBase64 = buf.toString('base64');
+            item.subtitleFilename = localSubMatch[1];
+          }
+        }
+      } catch {
+        // Non-fatal: sync movie even if subtitle file cannot be read
+      }
+    }
+    return item;
+  });
+
+  try {
+    const upstream = await fetch(syncUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+      },
+      body: JSON.stringify({ movies: enrichedMovies }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const text = await upstream.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { ok: false, error: text.slice(0, 200) };
+    }
+    return res.status(upstream.status).json(parsed);
+  } catch (err) {
+    console.error('ZonaFilme sync relay error:', err instanceof Error ? err.message : err);
+    return res.status(502).json({ ok: false, error: 'Nu s-a putut contacta serverul ZonaFilme.' });
+  }
+});
+// === SILTV -> ZONAFILME SYNC RELAY END ===
+
 
 
 

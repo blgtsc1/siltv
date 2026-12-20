@@ -881,6 +881,7 @@ export const AdminContentSection: React.FC = () => {
   // --- MOVIES & CARTOONS HANDLERS ---
 
   const [subUploading, setSubUploading] = useState(false);
+  const [syncingZonaFilme, setSyncingZonaFilme] = useState(false);
   const handleAdminSubtitleFile = async (file: File) => {
     setSubUploading(true);
     try {
@@ -978,8 +979,107 @@ export const AdminContentSection: React.FC = () => {
         throw err;
       }
     }
-    setStatusNotice(editingMovieId ? 'Titlul VOD a fost actualizat.' : 'Titlul VOD a fost adăugat.');
+
+    let syncNote = '';
+    if (token) {
+      try {
+        const syncRes = await fetch('/api/admin/sync-zonafilme', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            movie: {
+              id,
+              title: movieForm.title,
+              group: movieForm.group || defaultGrp,
+              url: movieForm.url,
+              poster: movieForm.poster,
+              year: movieForm.year,
+              rating: movieForm.rating,
+              duration: movieForm.duration,
+              genre: movieForm.genre,
+              plot: movieForm.plot,
+              cast: movieForm.cast,
+              director: movieForm.director,
+              trailerUrl: movieForm.trailerUrl,
+              subtitleUrl: movieForm.subtitleUrl,
+              enabled: existing ? existing.enabled : true,
+            },
+          }),
+        });
+        if (syncRes.ok) {
+          const syncData = (await syncRes.json().catch(() => null)) as { ok?: boolean } | null;
+          if (syncData?.ok) {
+            syncNote = ' + sincronizat automat pe ZonaFilme.';
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    setStatusNotice(
+      (editingMovieId ? 'Titlul VOD a fost actualizat' : 'Titlul VOD a fost adăugat') +
+        (syncNote || '.')
+    );
     resetMovieForm();
+  };
+
+  const handleBulkSyncZonaFilme = async () => {
+    const enabledMovies = movies.filter((m) => m.enabled !== false && m.title?.trim() && m.url?.trim());
+    if (enabledMovies.length === 0) {
+      setStatusNotice('Nu există filme active de sincronizat către ZonaFilme.');
+      return;
+    }
+    setSyncingZonaFilme(true);
+    try {
+      const token = await getIdToken();
+      if (!token) {
+        setStatusNotice('Sesiunea de admin lipsește. Reîncarcă pagina și încearcă din nou.');
+        return;
+      }
+      const res = await fetch('/api/admin/sync-zonafilme', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          movies: enabledMovies.map((m) => ({
+            id: m.id,
+            title: m.title,
+            group: m.group,
+            url: m.url,
+            poster: m.poster || '',
+            year: m.year || '',
+            rating: m.rating || '',
+            duration: m.duration || '',
+            genre: m.genre || '',
+            plot: m.plot || '',
+            cast: m.cast || '',
+            director: m.director || '',
+            trailerUrl: m.trailerUrl || '',
+            subtitleUrl: m.subtitleUrl || '',
+            enabled: m.enabled !== false,
+          })),
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        message?: string;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        setStatusNotice(data?.error || 'Sincronizarea către ZonaFilme a eșuat.');
+      } else {
+        setStatusNotice(data?.message || 'Filmele au fost sincronizate pe ZonaFilme.');
+      }
+    } catch {
+      setStatusNotice('Nu s-a putut contacta serverul pentru sincronizarea ZonaFilme.');
+    } finally {
+      setSyncingZonaFilme(false);
+    }
   };
 
   const startEditMovie = (m: DefaultMovieData) => {
@@ -2086,6 +2186,16 @@ export const AdminContentSection: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncingZonaFilme || movies.length === 0}
+                  onClick={handleBulkSyncZonaFilme}
+                  title="Copiază toate filmele active din SilTV (+ subtitrările) și pe zonafilme.com"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingZonaFilme ? 'animate-spin' : ''}`} />
+                  <span>{syncingZonaFilme ? 'Se sincronizează...' : 'Sincronizează pe ZonaFilme'}</span>
+                </button>
                 <select
                   value={movieImportGroup}
                   onChange={(e) => setMovieImportGroup(e.target.value)}

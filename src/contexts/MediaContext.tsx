@@ -1223,6 +1223,41 @@ export const MediaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
+      // Automatically mirror saved SilTV movie (+ subtitle) to ZonaFilme
+      try {
+        const syncToken = await getIdToken().catch(() => null);
+        if (syncToken) {
+          await fetch('/api/admin/sync-zonafilme', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${syncToken}`,
+            },
+            body: JSON.stringify({
+              movie: {
+                id: rawId,
+                title: cleanTitle,
+                group: cleanGroup,
+                url: cleanUrl,
+                poster: cleanPoster,
+                year: input.year?.trim() || '',
+                rating: input.rating?.trim() || '',
+                duration: input.duration?.trim() || '',
+                genre: input.genre?.trim() || '',
+                plot: input.plot?.trim() || '',
+                cast: input.cast?.trim() || '',
+                director: input.director?.trim() || '',
+                trailerUrl: input.trailerUrl?.trim() || '',
+                subtitleUrl: input.subtitleUrl?.trim() || '',
+                enabled: existingDefault ? existingDefault.enabled : true,
+              },
+            }),
+          }).catch(() => {});
+        }
+      } catch {
+        // Non-fatal: movie is already saved on SilTV
+      }
+
       return {
         id: `defm_${rawId}`,
         sourceId: 'default_admin',
