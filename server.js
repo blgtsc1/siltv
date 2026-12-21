@@ -2933,6 +2933,366 @@ app.post('/api/admin/sync-zonafilme', requireAuth, requireAdmin, express.json({ 
 });
 // === SILTV -> ZONAFILME SYNC RELAY END ===
 
+// === SILTV LIVE SUPPORT CHAT API START ===
+const CHAT_DATA_FILE = _ytPath.join(__dirname, 'data', 'private-chats.json');
+const CHAT_BOT_UA_RE =
+  /googlebot|google-extended|bingbot|msnbot|gptbot|oai-searchbot|chatgpt-user|claudebot|anthropic-ai|perplexitybot|applebot|yandex|baiduspider|duckduckbot|semrush|ahrefs|mj12bot|dotbot|facebookexternalhit|facebot|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|slackbot|headlesschrome|headless|phantomjs|selenium|puppeteer|playwright|webdriver|curl\/|wget\/|python-requests|python-urllib|go-http-client|node-fetch|undici|axios\/|uptimerobot|pingdom|lighthouse|pagespeed|\bbots?\b|\bcrawler\b|\bspider\b|\bscraper\b/i;
+
+let chatStoreCache = null;
+
+function readChatStore() {
+  if (chatStoreCache) return chatStoreCache;
+  try {
+    if (_ytFs.existsSync(CHAT_DATA_FILE)) {
+      const parsed = JSON.parse(_ytFs.readFileSync(CHAT_DATA_FILE, 'utf8'));
+      if (parsed && parsed.threads && typeof parsed.threads === 'object') {
+        chatStoreCache = { version: 1, threads: parsed.threads };
+        return chatStoreCache;
+      }
+    }
+  } catch {
+    // Fallback to clean store
+  }
+  chatStoreCache = { version: 1, threads: {} };
+  return chatStoreCache;
+}
+
+function writeChatStore(store) {
+  // Prune to at most 300 newest threads and 100 messages per thread
+  const entries = Object.entries(store.threads || {});
+  if (entries.length > 300) {
+    entries.sort((a, b) => (b[1]?.lastMessageAt || 0) - (a[1]?.lastMessageAt || 0));
+    store.threads = Object.fromEntries(entries.slice(0, 300));
+  }
+  for (const t of Object.values(store.threads)) {
+    if (Array.isArray(t.messages) && t.messages.length > 100) {
+      t.messages = t.messages.slice(-100);
+    }
+  }
+  chatStoreCache = store;
+  try {
+    _ytFs.mkdirSync(_ytPath.dirname(CHAT_DATA_FILE), { recursive: true });
+    const tmpPath = `${CHAT_DATA_FILE}.tmp-${process.pid}-${Date.now()}`;
+    _ytFs.writeFileSync(tmpPath, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 });
+    _ytFs.renameSync(tmpPath, CHAT_DATA_FILE);
+  } catch (err) {
+    console.error('Chat store write error:', err?.message || err);
+  }
+}
+
+function isChatBotRequest(req) {
+  const ua = String(req.headers['user-agent'] || '').trim();
+  if (!ua || ua.length < 15) return true;
+  if (CHAT_BOT_UA_RE.test(ua)) return true;
+  if (!/^(mozilla|opera)\//i.test(ua)) return true;
+  return false;
+}
+
+function sanitizeChatThreadId(raw) {
+  const clean = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96);
+  return clean.length >= 4 ? clean : '';
+}
+
+async function resolveChatParticipant(req) {
+  const token = extractToken(req);
+  if (token) {
+    try {
+      const decoded = await verifyFirebaseIdToken(token);
+      const email = String(decoded.email || '').trim().slice(0, 254);
+      const name =
+        String(decoded.name || email.split('@')[0] || 'Utilizator')
+          .trim()
+          .slice(0, 80) || 'Utilizator';
+      return {
+        threadId: decoded.uid,
+        uid: decoded.uid,
+        isGuest: false,
+        name,
+        email,
+      };
+    } catch {
+      // Fall through to guest visitor id if token expired
+    }
+  }
+
+  const rawVisitor = String(req.headers['x-chat-visitor-id'] || req.query.visitorId || req.body?.visitorId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48);
+  if (rawVisitor.length < 8) return null;
+  const guestId = `guest_${rawVisitor}`;
+  return {
+    threadId: guestId,
+    uid: guestId,
+    isGuest: true,
+    name: 'Vizitator',
+    email: '',
+  };
+}
+
+function toThreadSummary(thread) {
+  return {
+    userId: thread.userId,
+    userName: thread.userName || 'Vizitator',
+    userEmail: thread.userEmail || '',
+    isGuest: Boolean(thread.isGuest),
+    lastMessage: thread.lastMessage || '',
+    lastSenderUid: thread.lastSenderUid || '',
+    lastSenderIsAdmin: Boolean(thread.lastSenderIsAdmin),
+    unreadByAdmin: Boolean(thread.unreadByAdmin),
+    unreadByUser: Boolean(thread.unreadByUser),
+    lastMessageAt: Number(thread.lastMessageAt || 0),
+    messageCount: Array.isArray(thread.messages) ? thread.messages.length : 0,
+  };
+}
+
+app.get('/api/chat/my', async (req, res) => {
+  const clientIp = extractClientIp(req);
+  if (!checkRateLimit(analyticsRateMap, `chat_my:${clientIp}`, 120, 60_000)) {
+    return res.status(429).json({ error: 'Prea multe cereri.' });
+  }
+  if (isChatBotRequest(req)) {
+    return res.status(200).json({ isBot: true, thread: null, messages: [] });
+  }
+
+  const participant = await resolveChatParticipant(req);
+  if (!participant) {
+    return res.status(200).json({ isBot: false, thread: null, messages: [] });
+  }
+
+  const store = readChatStore();
+  const thread = store.threads[participant.threadId] || null;
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({
+    isBot: false,
+    thread: thread ? toThreadSummary(thread) : null,
+    messages: thread && Array.isArray(thread.messages) ? thread.messages : [],
+  });
+});
+
+app.post('/api/chat/send', express.json({ limit: '32kb' }), async (req, res) => {
+  const clientIp = extractClientIp(req);
+  if (!checkRateLimit(analyticsRateMap, `chat_send:${clientIp}`, 25, 60_000)) {
+    return res.status(429).json({ error: 'Prea multe mesaje trimise. Încearcă peste câteva secunde.' });
+  }
+  if (isChatBotRequest(req)) {
+    return res.status(403).json({ error: 'Acces nepermis.' });
+  }
+
+  const participant = await resolveChatParticipant(req);
+  if (!participant) {
+    return res.status(400).json({ error: 'Identificator sesiune chat invalid.' });
+  }
+
+  const text = String(req.body?.text || '').replace(/\r\n/g, '\n').trim().slice(0, 500);
+  if (!text) {
+    return res.status(400).json({ error: 'Scrie un mesaj înainte de a trimite.' });
+  }
+
+  const providedName = String(req.body?.authorName || '').trim().slice(0, 80);
+  const authorName = participant.isGuest
+    ? providedName || 'Vizitator'
+    : participant.name || providedName || 'Utilizator';
+
+  const now = Date.now();
+  const store = readChatStore();
+  const existing = store.threads[participant.threadId] || {
+    userId: participant.threadId,
+    userName: authorName,
+    userEmail: participant.email || '',
+    isGuest: participant.isGuest,
+    lastMessage: '',
+    lastSenderUid: '',
+    lastSenderIsAdmin: false,
+    unreadByAdmin: false,
+    unreadByUser: false,
+    lastMessageAt: now,
+    messages: [],
+  };
+
+  const msg = {
+    id: `m_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    uid: participant.uid,
+    authorName,
+    text,
+    isAdmin: false,
+    createdAt: now,
+  };
+
+  existing.userName = authorName;
+  if (participant.email) existing.userEmail = participant.email;
+  existing.isGuest = participant.isGuest;
+  existing.lastMessage = text;
+  existing.lastSenderUid = participant.uid;
+  existing.lastSenderIsAdmin = false;
+  existing.unreadByAdmin = true;
+  existing.unreadByUser = false;
+  existing.lastMessageAt = now;
+  existing.messages = [...(Array.isArray(existing.messages) ? existing.messages : []), msg];
+
+  store.threads[participant.threadId] = existing;
+  writeChatStore(store);
+
+  return res.status(200).json({
+    ok: true,
+    thread: toThreadSummary(existing),
+    message: msg,
+  });
+});
+
+app.post('/api/chat/read', express.json({ limit: '16kb' }), async (req, res) => {
+  const clientIp = extractClientIp(req);
+  if (!checkRateLimit(analyticsRateMap, `chat_read:${clientIp}`, 60, 60_000)) {
+    return res.status(429).json({ error: 'Prea multe cereri.' });
+  }
+  if (isChatBotRequest(req)) {
+    return res.status(200).json({ ok: true });
+  }
+  const participant = await resolveChatParticipant(req);
+  if (!participant) return res.status(200).json({ ok: true });
+
+  const store = readChatStore();
+  const existing = store.threads[participant.threadId];
+  if (existing && existing.unreadByUser) {
+    existing.unreadByUser = false;
+    writeChatStore(store);
+  }
+  return res.status(200).json({ ok: true });
+});
+
+app.delete('/api/chat/message', express.json({ limit: '16kb' }), async (req, res) => {
+  const clientIp = extractClientIp(req);
+  if (!checkRateLimit(analyticsRateMap, `chat_del:${clientIp}`, 30, 60_000)) {
+    return res.status(429).json({ error: 'Prea multe cereri.' });
+  }
+  const participant = await resolveChatParticipant(req);
+  const messageId = String(req.body?.messageId || '').trim();
+  if (!participant || !messageId) {
+    return res.status(400).json({ error: 'Parametri invalizi.' });
+  }
+
+  const store = readChatStore();
+  const thread = store.threads[participant.threadId];
+  if (thread && Array.isArray(thread.messages)) {
+    const before = thread.messages.length;
+    thread.messages = thread.messages.filter((m) => !(m.id === messageId && m.uid === participant.uid));
+    if (thread.messages.length !== before) {
+      const last = thread.messages[thread.messages.length - 1];
+      thread.lastMessage = last ? last.text : '';
+      thread.lastMessageAt = last ? last.createdAt : thread.lastMessageAt;
+      writeChatStore(store);
+    }
+  }
+  return res.status(200).json({ ok: true });
+});
+
+app.get('/api/admin/chat/threads', requireAuth, requireAdmin, (req, res) => {
+  const store = readChatStore();
+  const threads = Object.values(store.threads || {})
+    .map(toThreadSummary)
+    .sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+
+  const requestedId = sanitizeChatThreadId(req.query.threadId);
+  const activeThread = requestedId ? store.threads[requestedId] || null : null;
+
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({
+    threads,
+    messages: activeThread && Array.isArray(activeThread.messages) ? activeThread.messages : [],
+  });
+});
+
+app.post('/api/admin/chat/reply', requireAuth, requireAdmin, express.json({ limit: '32kb' }), (req, res) => {
+  const threadId = sanitizeChatThreadId(req.body?.threadId);
+  const text = String(req.body?.text || '').replace(/\r\n/g, '\n').trim().slice(0, 500);
+  if (!threadId || !text) {
+    return res.status(400).json({ error: 'Lipsește destinatarul sau mesajul.' });
+  }
+
+  const now = Date.now();
+  const store = readChatStore();
+  const existing = store.threads[threadId] || {
+    userId: threadId,
+    userName: String(req.body?.targetName || 'Utilizator').trim().slice(0, 80) || 'Utilizator',
+    userEmail: String(req.body?.targetEmail || '').trim().slice(0, 254),
+    isGuest: threadId.startsWith('guest_'),
+    lastMessage: '',
+    lastSenderUid: '',
+    lastSenderIsAdmin: true,
+    unreadByAdmin: false,
+    unreadByUser: true,
+    lastMessageAt: now,
+    messages: [],
+  };
+
+  const msg = {
+    id: `m_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    uid: req.user?.uid || 'admin',
+    authorName: 'Admin',
+    text,
+    isAdmin: true,
+    createdAt: now,
+  };
+
+  existing.lastMessage = text;
+  existing.lastSenderUid = msg.uid;
+  existing.lastSenderIsAdmin = true;
+  existing.unreadByAdmin = false;
+  existing.unreadByUser = true;
+  existing.lastMessageAt = now;
+  existing.messages = [...(Array.isArray(existing.messages) ? existing.messages : []), msg];
+
+  store.threads[threadId] = existing;
+  writeChatStore(store);
+
+  return res.status(200).json({
+    ok: true,
+    thread: toThreadSummary(existing),
+    message: msg,
+  });
+});
+
+app.post('/api/admin/chat/read', requireAuth, requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+  const threadId = sanitizeChatThreadId(req.body?.threadId);
+  if (!threadId) return res.status(400).json({ error: 'threadId invalid.' });
+  const store = readChatStore();
+  const thread = store.threads[threadId];
+  if (thread && thread.unreadByAdmin) {
+    thread.unreadByAdmin = false;
+    writeChatStore(store);
+  }
+  return res.status(200).json({ ok: true });
+});
+
+app.delete('/api/admin/chat/message', requireAuth, requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+  const threadId = sanitizeChatThreadId(req.body?.threadId);
+  const messageId = String(req.body?.messageId || '').trim();
+  if (!threadId || !messageId) return res.status(400).json({ error: 'Parametri invalizi.' });
+
+  const store = readChatStore();
+  const thread = store.threads[threadId];
+  if (thread && Array.isArray(thread.messages)) {
+    thread.messages = thread.messages.filter((m) => m.id !== messageId);
+    const last = thread.messages[thread.messages.length - 1];
+    thread.lastMessage = last ? last.text : '';
+    thread.lastMessageAt = last ? last.createdAt : thread.lastMessageAt;
+    writeChatStore(store);
+  }
+  return res.status(200).json({ ok: true });
+});
+
+app.delete('/api/admin/chat/thread', requireAuth, requireAdmin, express.json({ limit: '16kb' }), (req, res) => {
+  const threadId = sanitizeChatThreadId(req.body?.threadId);
+  if (!threadId) return res.status(400).json({ error: 'threadId invalid.' });
+  const store = readChatStore();
+  if (store.threads[threadId]) {
+    delete store.threads[threadId];
+    writeChatStore(store);
+  }
+  return res.status(200).json({ ok: true });
+});
+// === SILTV LIVE SUPPORT CHAT API END ===
+
 
 
 
