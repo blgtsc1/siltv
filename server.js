@@ -2933,6 +2933,295 @@ app.post('/api/admin/sync-zonafilme', requireAuth, requireAdmin, express.json({ 
 });
 // === SILTV -> ZONAFILME SYNC RELAY END ===
 
+// === ZONAFILME -> SILTV SYNC RECEIVER START ===
+function normSyncTitleKey(str) {
+  return String(str || '')
+    .replace(/[ăâĂÂ]/g, 'a')
+    .replace(/[îÎ]/g, 'i')
+    .replace(/[șşȘŞ]/g, 's')
+    .replace(/[țţȚŢ]/g, 't')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function resolveSilTvGroupFromZonaFilme(genres, fallbackGroup) {
+  const list = Array.isArray(genres) ? genres.map((g) => String(g || '').trim()).filter(Boolean) : [];
+  const cartoonRe = /(?:^|[\s/&|-])(desen[e]?|desene\s+animate|animat[i]?[ei]?|cartoon[s]?|copii|kids|anime)(?:$|[\s/&|-])/i;
+  for (const g of list) {
+    const norm = normSyncTitleKey(g);
+    if (cartoonRe.test(norm)) {
+      return 'Desene';
+    }
+  }
+  if (list.length > 0) {
+    return list[0].slice(0, 120);
+  }
+  const fb = String(fallbackGroup || '').trim().slice(0, 120);
+  return fb || 'Filme Online';
+}
+
+function cleanHttpUrlMax(raw, maxLen) {
+  const s = String(raw || '').trim().slice(0, maxLen);
+  if (!s) return '';
+  return /^https?:\/\/.+/i.test(s) ? s : '';
+}
+
+async function writeSilTvDefaultMovie(docId, payload, bearerToken, exists) {
+  if (hasServiceAccount && adminDb) {
+    const data = { ...payload, updatedAt: admin.firestore.FieldValue.serverTimestamp() };
+    try {
+      await adminDb.doc(`defaultMovies/${docId}`).set(data);
+      return;
+    } catch (err) {
+      if ('subtitleUrl' in data) {
+        const retryData = { ...data };
+        delete retryData.subtitleUrl;
+        await adminDb.doc(`defaultMovies/${docId}`).set(retryData);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  const commitWrite = async (dataObj) => {
+    const fields = {};
+    for (const [k, v] of Object.entries(dataObj)) {
+      if (v !== undefined) fields[k] = toFirestoreValue(v);
+    }
+    const docName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/defaultMovies/${docId}`;
+    const writeOp = {
+      update: { name: docName, fields },
+      currentDocument: { exists: Boolean(exists) },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    };
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents:commit`;
+    const res = await fetch(commitUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+      },
+      body: JSON.stringify({ writes: [writeOp] }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Firestore SilTV a refuzat salvarea (HTTP ${res.status}): ${errText.slice(0, 220)}`);
+    }
+  };
+
+  try {
+    await commitWrite(payload);
+  } catch (err) {
+    if ('subtitleUrl' in payload) {
+      const retryPayload = { ...payload };
+      delete retryPayload.subtitleUrl;
+      await commitWrite(retryPayload);
+      return;
+    }
+    throw err;
+  }
+}
+
+app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.json({ limit: '10mb' }), async (req, res) => {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+
+  if (!hasServiceAccount && !bearerToken) {
+    return res.status(401).json({
+      ok: false,
+      error: 'Sincronizarea necesită autentificare Firebase Admin (Bearer ID Token).',
+    });
+  }
+
+  const incomingList = Array.isArray(req.body?.movies)
+    ? req.body.movies.slice(0, 100)
+    : req.body?.movie && typeof req.body.movie === 'object'
+    ? [req.body.movie]
+    : [];
+
+  if (incomingList.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Lipsește filmul pentru sincronizare.' });
+  }
+
+  let existingMovies = [];
+  try {
+    existingMovies = await fsListCollection('defaultMovies', bearerToken, 500);
+  } catch {
+    existingMovies = [];
+  }
+
+  const byTitle = new Map();
+  const byUrl = new Map();
+  let maxOrder = -1;
+  for (const m of existingMovies) {
+    if (!m || !m.id) continue;
+    const tKey = normSyncTitleKey(m.title);
+    if (tKey && !byTitle.has(tKey)) byTitle.set(tKey, m);
+    const uKey = normSubMovieUrl(m.url);
+    if (uKey && !byUrl.has(uKey)) byUrl.set(uKey, m);
+    const ord = Number(m.order);
+    if (Number.isFinite(ord) && ord > maxOrder) maxOrder = ord;
+  }
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  let subtitlesSynced = 0;
+  const results = [];
+  const errors = [];
+
+  for (const raw of incomingList) {
+    try {
+      const title = String(raw?.title || '').trim().slice(0, 200);
+      if (!title) {
+        skipped += 1;
+        continue;
+      }
+      const watchUrl = cleanHttpUrlMax(raw?.watchUrl || raw?.url, 2000);
+      if (!watchUrl) {
+        skipped += 1;
+        errors.push(`${title}: lipsește linkul video (watchUrl).`);
+        continue;
+      }
+
+      const titleKey = normSyncTitleKey(title);
+      const urlKey = normSubMovieUrl(watchUrl);
+      const existing = (titleKey && byTitle.get(titleKey)) || (urlKey && byUrl.get(urlKey)) || null;
+
+      const safeSlug = String(raw?.slug || titleKey || 'film')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 70) || 'film';
+      const docId = existing
+        ? String(existing.id)
+        : `zf_${safeSlug}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+
+      const genresArr = Array.isArray(raw?.genres)
+        ? raw.genres.map((g) => String(g || '').trim()).filter(Boolean)
+        : [];
+      const resolvedGroup = resolveSilTvGroupFromZonaFilme(genresArr, existing?.group);
+      const orderVal =
+        existing && Number.isFinite(Number(existing.order)) ? Number(existing.order) : ++maxOrder;
+      const enabled =
+        typeof raw?.enabled === 'boolean'
+          ? raw.enabled
+          : String(raw?.status || 'publicat').toLowerCase() !== 'ciorna';
+
+      // Save & bind subtitle if provided by ZonaFilme
+      let subtitleUrl = existing?.subtitleUrl ? String(existing.subtitleUrl).trim().slice(0, 1000) : '';
+      let subtitleSynced = false;
+      if (typeof raw?.subtitleVttBase64 === 'string' && raw.subtitleVttBase64.trim()) {
+        try {
+          const buf = Buffer.from(raw.subtitleVttBase64, 'base64');
+          if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+            const vttText = srtToCleanVttServer(buf.toString('utf8'));
+            const fileName = `zf_${safeSlug.slice(0, 36)}_${Date.now().toString(36)}.vtt`;
+            _ytFs.writeFileSync(_ytPath.join(SUBTITLES_DIR, fileName), vttText, 'utf8');
+            subtitleUrl = `/api/subtitles/${fileName}`;
+            const subMap = readSubMap();
+            const mid = normSubMovieId(docId);
+            const murl = normSubMovieUrl(watchUrl);
+            if (mid) subMap.byId[mid] = subtitleUrl;
+            if (murl) subMap.byUrl[murl] = subtitleUrl;
+            writeSubMap(subMap);
+            subtitleSynced = true;
+          }
+        } catch {
+          // Non-fatal: sync movie even if subtitle file cannot be written
+        }
+      }
+
+      const payload = {
+        id: docId,
+        title,
+        group: resolvedGroup,
+        url: watchUrl,
+        enabled,
+        order: orderVal,
+      };
+
+      const poster = cleanHttpUrlMax(raw?.posterUrl || raw?.poster, 2000);
+      if (poster) payload.poster = poster;
+
+      const yearNum = Number(raw?.year);
+      if (Number.isFinite(yearNum) && yearNum >= 1888 && yearNum <= 2100) {
+        payload.year = String(Math.trunc(yearNum)).slice(0, 20);
+      } else if (typeof raw?.year === 'string' && raw.year.trim()) {
+        payload.year = raw.year.trim().slice(0, 20);
+      }
+
+      const ratingNum = Number(raw?.rating);
+      if (Number.isFinite(ratingNum) && ratingNum > 0) {
+        payload.rating = ratingNum.toFixed(1).slice(0, 20);
+      } else if (typeof raw?.rating === 'string' && raw.rating.trim()) {
+        payload.rating = raw.rating.trim().slice(0, 20);
+      }
+
+      const durNum = Number(raw?.duration);
+      if (Number.isFinite(durNum) && durNum > 0) {
+        payload.duration = `${Math.trunc(durNum)} min`.slice(0, 40);
+      } else if (typeof raw?.duration === 'string' && raw.duration.trim()) {
+        payload.duration = raw.duration.trim().slice(0, 40);
+      }
+
+      const genreStr = (genresArr.length > 0 ? genresArr.join(', ') : String(raw?.genre || '')).trim().slice(0, 200);
+      if (genreStr) payload.genre = genreStr;
+
+      const plot = String(raw?.description || raw?.plot || '').trim().slice(0, 4000);
+      if (plot) payload.plot = plot;
+
+      const cast = String(raw?.cast || '').trim().slice(0, 1000);
+      if (cast) payload.cast = cast;
+
+      const director = String(raw?.director || '').trim().slice(0, 300);
+      if (director) payload.director = director;
+
+      const trailerUrl = cleanHttpUrlMax(raw?.trailerUrl, 500);
+      if (trailerUrl) payload.trailerUrl = trailerUrl;
+
+      if (subtitleUrl) payload.subtitleUrl = subtitleUrl;
+
+      await writeSilTvDefaultMovie(docId, payload, bearerToken, Boolean(existing));
+
+      const action = existing ? 'updated' : 'created';
+      if (action === 'created') created += 1;
+      else updated += 1;
+      if (subtitleSynced) subtitlesSynced += 1;
+
+      const savedRef = { id: docId, title, url: watchUrl, group: resolvedGroup, order: orderVal };
+      if (titleKey) byTitle.set(titleKey, savedRef);
+      if (urlKey) byUrl.set(urlKey, savedRef);
+
+      results.push({ id: docId, title, group: resolvedGroup, action, subtitleSynced });
+    } catch (err) {
+      errors.push(`${String(raw?.title || 'Film')}: ${err instanceof Error ? err.message : 'Eroare necunoscută'}`);
+    }
+  }
+
+  const ok = results.length > 0;
+  return res.status(ok ? 200 : 400).json({
+    ok,
+    created,
+    updated,
+    skipped,
+    subtitlesSynced,
+    results,
+    errors,
+    message:
+      incomingList.length === 1 && ok
+        ? `Filmul „${results[0].title}” a fost ${results[0].action === 'created' ? 'publicat' : 'actualizat'} și pe SilTV (${results[0].group})${results[0].subtitleSynced ? ' (+ subtitrare)' : ''}.`
+        : `Sincronizare SilTV: ${created} adăugate, ${updated} actualizate${subtitlesSynced > 0 ? `, ${subtitlesSynced} subtitrări` : ''}${skipped > 0 ? `, ${skipped} omise` : ''}${errors.length > 0 ? `, ${errors.length} erori` : ''}.`,
+  });
+});
+// === ZONAFILME -> SILTV SYNC RECEIVER END ===
+
 // === SILTV LIVE SUPPORT CHAT API START ===
 const CHAT_DATA_FILE = _ytPath.join(__dirname, 'data', 'private-chats.json');
 const CHAT_BOT_UA_RE =
