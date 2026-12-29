@@ -3006,7 +3006,7 @@ async function writeSilTvDefaultMovie(docId, payload, bearerToken, exists) {
     const docName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/defaultMovies/${docId}`;
     const writeOp = {
       update: { name: docName, fields },
-      currentDocument: { exists: Boolean(exists) },
+      ...(exists === true ? { currentDocument: { exists: true } } : {}),
       updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
     };
     const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -3040,7 +3040,74 @@ async function writeSilTvDefaultMovie(docId, payload, bearerToken, exists) {
   }
 }
 
-app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.json({ limit: '10mb' }), async (req, res) => {
+async function listAllDefaultMoviesForSync(bearerToken) {
+  if (hasServiceAccount && adminDb) {
+    const snap = await adminDb.collection('defaultMovies').limit(1000).get();
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+
+  const runQuery = async (structuredQuery, useAuth) => {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents:runQuery`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(useAuth && bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+      },
+      body: JSON.stringify({ structuredQuery }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return [];
+    const list = [];
+    for (const row of rows) {
+      if (!row?.document?.name) continue;
+      const parts = String(row.document.name).split('/');
+      list.push({ id: parts[parts.length - 1], ...fromFirestoreDoc(row.document) });
+    }
+    return list;
+  };
+
+  // Primary: authenticated full collection query (returns both enabled & disabled movies)
+  const allAuth = await runQuery({ from: [{ collectionId: 'defaultMovies' }], limit: 1000 }, true).catch(() => null);
+  if (Array.isArray(allAuth) && allAuth.length > 0) return allAuth;
+
+  // Fallback: public enabled movies query (guaranteed allowed by firestore.rules)
+  const enabledOnly = await runQuery(
+    {
+      from: [{ collectionId: 'defaultMovies' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'enabled' },
+          op: 'EQUAL',
+          value: { booleanValue: true },
+        },
+      },
+      limit: 1000,
+    },
+    Boolean(bearerToken)
+  ).catch(() => null);
+  if (Array.isArray(enabledOnly)) return enabledOnly;
+  return [];
+}
+
+function scoreSilTvMovieRichness(m) {
+  let score = 0;
+  if (m?.rating && String(m.rating).trim()) score += 5;
+  if (m?.plot && String(m.plot).trim().length > 25) score += 4;
+  if (m?.cast && String(m.cast).trim()) score += 3;
+  if (m?.duration && String(m.duration).trim()) score += 2;
+  if (m?.poster && String(m.poster).includes('image.tmdb.org')) score += 3;
+  else if (m?.poster && String(m.poster).trim()) score += 1;
+  if (m?.trailerUrl && String(m.trailerUrl).trim()) score += 2;
+  if (m?.subtitleUrl && String(m.subtitleUrl).trim()) score += 3;
+  return score;
+}
+
+app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, async (req, res) => {
   const authHeader = String(req.headers.authorization || '').trim();
   const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
 
@@ -3061,22 +3128,24 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
     return res.status(400).json({ ok: false, error: 'Lipsește filmul pentru sincronizare.' });
   }
 
-  let existingMovies = [];
-  try {
-    existingMovies = await fsListCollection('defaultMovies', bearerToken, 500);
-  } catch {
-    existingMovies = [];
-  }
+  const existingMovies = await listAllDefaultMoviesForSync(bearerToken);
 
   const byTitle = new Map();
   const byUrl = new Map();
   let maxOrder = -1;
+
   for (const m of existingMovies) {
     if (!m || !m.id) continue;
     const tKey = normSyncTitleKey(m.title);
-    if (tKey && !byTitle.has(tKey)) byTitle.set(tKey, m);
+    if (tKey) {
+      if (!byTitle.has(tKey)) byTitle.set(tKey, []);
+      byTitle.get(tKey).push(m);
+    }
     const uKey = normSubMovieUrl(m.url);
-    if (uKey && !byUrl.has(uKey)) byUrl.set(uKey, m);
+    if (uKey) {
+      if (!byUrl.has(uKey)) byUrl.set(uKey, []);
+      byUrl.get(uKey).push(m);
+    }
     const ord = Number(m.order);
     if (Number.isFinite(ord) && ord > maxOrder) maxOrder = ord;
   }
@@ -3085,6 +3154,7 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
   let updated = 0;
   let skipped = 0;
   let subtitlesSynced = 0;
+  let duplicatesRemoved = 0;
   const results = [];
   const errors = [];
 
@@ -3104,16 +3174,30 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
 
       const titleKey = normSyncTitleKey(title);
       const urlKey = normSubMovieUrl(watchUrl);
-      const existing = (titleKey && byTitle.get(titleKey)) || (urlKey && byUrl.get(urlKey)) || null;
+      const matchedMap = new Map();
+      for (const m of (titleKey && byTitle.get(titleKey)) || []) matchedMap.set(m.id, m);
+      for (const m of (urlKey && byUrl.get(urlKey)) || []) matchedMap.set(m.id, m);
+      const matchedList = Array.from(matchedMap.values());
 
-      const safeSlug = String(raw?.slug || titleKey || 'film')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 70) || 'film';
-      const docId = existing
-        ? String(existing.id)
-        : `zf_${safeSlug}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      // Prefer keeping original mov_* doc ID so user watch progress/favorites remain intact
+      matchedList.sort((a, b) => {
+        const aOrig = String(a.id).startsWith('mov_') ? 1 : 0;
+        const bOrig = String(b.id).startsWith('mov_') ? 1 : 0;
+        if (bOrig !== aOrig) return bOrig - aOrig;
+        return scoreSilTvMovieRichness(b) - scoreSilTvMovieRichness(a);
+      });
+
+      const existing = matchedList[0] || null;
+      const duplicatesToRemove = matchedList.slice(1);
+
+      const safeSlug =
+        String(raw?.slug || titleKey || 'film')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 96) || 'film';
+      // Deterministic ID prevents duplicate zf_* documents on repeated syncs
+      const docId = existing ? String(existing.id) : `zf_${safeSlug}`;
 
       const genresArr = Array.isArray(raw?.genres)
         ? raw.genres.map((g) => String(g || '').trim()).filter(Boolean)
@@ -3127,7 +3211,10 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
           : String(raw?.status || 'publicat').toLowerCase() !== 'ciorna';
 
       // Save & bind subtitle if provided by ZonaFilme
-      let subtitleUrl = existing?.subtitleUrl ? String(existing.subtitleUrl).trim().slice(0, 1000) : '';
+      let subtitleUrl =
+        matchedList.find((m) => m?.subtitleUrl)?.subtitleUrl
+          ? String(matchedList.find((m) => m?.subtitleUrl).subtitleUrl).trim().slice(0, 1000)
+          : '';
       let subtitleSynced = false;
       if (typeof raw?.subtitleVttBase64 === 'string' && raw.subtitleVttBase64.trim()) {
         try {
@@ -3202,14 +3289,25 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
 
       await writeSilTvDefaultMovie(docId, payload, bearerToken, Boolean(existing));
 
+      // Remove any extra duplicate entries matched for this movie
+      for (const dup of duplicatesToRemove) {
+        if (!dup?.id || dup.id === docId) continue;
+        try {
+          await fsDeleteDoc(`defaultMovies/${dup.id}`, bearerToken);
+          duplicatesRemoved += 1;
+        } catch {
+          // Non-fatal
+        }
+      }
+
       const action = existing ? 'updated' : 'created';
       if (action === 'created') created += 1;
       else updated += 1;
       if (subtitleSynced) subtitlesSynced += 1;
 
       const savedRef = { id: docId, title, url: watchUrl, group: resolvedGroup, order: orderVal };
-      if (titleKey) byTitle.set(titleKey, savedRef);
-      if (urlKey) byUrl.set(urlKey, savedRef);
+      if (titleKey) byTitle.set(titleKey, [savedRef]);
+      if (urlKey) byUrl.set(urlKey, [savedRef]);
 
       results.push({ id: docId, title, group: resolvedGroup, action, subtitleSynced });
     } catch (err) {
@@ -3224,13 +3322,164 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
     updated,
     skipped,
     subtitlesSynced,
+    duplicatesRemoved,
     results,
     errors,
     message:
       incomingList.length === 1 && ok
         ? `Filmul „${results[0].title}” a fost ${results[0].action === 'created' ? 'publicat' : 'actualizat'} și pe SilTV (${results[0].group})${results[0].subtitleSynced ? ' (+ subtitrare)' : ''}.`
-        : `Sincronizare SilTV: ${created} adăugate, ${updated} actualizate${subtitlesSynced > 0 ? `, ${subtitlesSynced} subtitrări` : ''}${skipped > 0 ? `, ${skipped} omise` : ''}${errors.length > 0 ? `, ${errors.length} erori` : ''}.`,
+        : `Sincronizare SilTV: ${created} adăugate, ${updated} actualizate${subtitlesSynced > 0 ? `, ${subtitlesSynced} subtitrări` : ''}${duplicatesRemoved > 0 ? `, ${duplicatesRemoved} duplicate șterse` : ''}${skipped > 0 ? `, ${skipped} omise` : ''}${errors.length > 0 ? `, ${errors.length} erori` : ''}.`,
   });
+});
+
+app.post('/api/admin/dedupe-movies', requireAuth, requireAdmin, async (req, res) => {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!hasServiceAccount && !bearerToken) {
+    return res.status(401).json({ ok: false, error: 'Autentificare Firebase Admin necesară.' });
+  }
+
+  try {
+    const allMovies = await listAllDefaultMoviesForSync(bearerToken);
+    if (allMovies.length === 0) {
+      return res.status(200).json({ ok: true, removed: 0, merged: 0, message: 'Nu s-au găsit filme.' });
+    }
+
+    // Group movies that share the same normalized title OR same normalized URL (union-find)
+    const parent = new Map();
+    const find = (id) => {
+      let cur = id;
+      while (parent.get(cur) !== cur) cur = parent.get(cur);
+      return cur;
+    };
+    const union = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const byId = new Map();
+    const titleOwner = new Map();
+    const urlOwner = new Map();
+    for (const m of allMovies) {
+      if (!m?.id) continue;
+      parent.set(m.id, m.id);
+      byId.set(m.id, m);
+      const tk = normSyncTitleKey(m.title);
+      if (tk) {
+        if (titleOwner.has(tk)) union(titleOwner.get(tk), m.id);
+        else titleOwner.set(tk, m.id);
+      }
+      const uk = normSubMovieUrl(m.url);
+      if (uk) {
+        if (urlOwner.has(uk)) union(urlOwner.get(uk), m.id);
+        else urlOwner.set(uk, m.id);
+      }
+    }
+
+    const groups = new Map();
+    for (const m of allMovies) {
+      if (!m?.id) continue;
+      const root = find(m.id);
+      if (!groups.has(root)) groups.set(root, []);
+      groups.get(root).push(m);
+    }
+
+    const subMap = readSubMap();
+    let subMapDirty = false;
+    let removed = 0;
+    let merged = 0;
+
+    for (const group of groups.values()) {
+      if (group.length <= 1) continue;
+
+      // Sort: prefer richest metadata (TMDB rating/poster/plot), break ties favoring original mov_* id
+      const sorted = [...group].sort((a, b) => {
+        const scoreDiff = scoreSilTvMovieRichness(b) - scoreSilTvMovieRichness(a);
+        if (scoreDiff !== 0) return scoreDiff;
+        const aOrig = String(a.id).startsWith('mov_') ? 1 : 0;
+        const bOrig = String(b.id).startsWith('mov_') ? 1 : 0;
+        return bOrig - aOrig;
+      });
+
+      // Keep original mov_* doc ID if present so user history stays valid, but merge richest metadata into it
+      const keepDoc = group.find((m) => String(m.id).startsWith('mov_')) || sorted[0];
+      const richest = sorted[0];
+
+      // Resolve any subtitle bound to ANY doc in the duplicate group
+      let bestSub = '';
+      for (const item of sorted) {
+        const cand =
+          (item.subtitleUrl && String(item.subtitleUrl).trim()) ||
+          subMap.byId[normSubMovieId(item.id)] ||
+          lookupSubByUrl(subMap.byUrl, item.url) ||
+          '';
+        if (cand) {
+          bestSub = cand;
+          break;
+        }
+      }
+
+      const mergedPayload = {
+        id: keepDoc.id,
+        title: String(richest.title || keepDoc.title || '').trim().slice(0, 200),
+        group: String(richest.group || keepDoc.group || 'Filme Online').trim().slice(0, 120) || 'Filme Online',
+        url: String(richest.url || keepDoc.url || '').trim().slice(0, 2000),
+        enabled: group.some((g) => g.enabled !== false),
+        order: Number.isFinite(Number(keepDoc.order)) ? Number(keepDoc.order) : 0,
+      };
+      const pickField = (k, maxLen) => {
+        const val = sorted.map((x) => String(x?.[k] || '').trim()).find(Boolean) || '';
+        if (val) mergedPayload[k] = val.slice(0, maxLen);
+      };
+      pickField('poster', 2000);
+      pickField('year', 20);
+      pickField('rating', 20);
+      pickField('duration', 40);
+      pickField('genre', 200);
+      pickField('plot', 4000);
+      pickField('cast', 1000);
+      pickField('director', 300);
+      pickField('trailerUrl', 500);
+      if (bestSub) {
+        mergedPayload.subtitleUrl = bestSub.slice(0, 1000);
+        subMap.byId[normSubMovieId(keepDoc.id)] = bestSub;
+        const uk = normSubMovieUrl(mergedPayload.url);
+        if (uk) subMap.byUrl[uk] = bestSub;
+        subMapDirty = true;
+      }
+
+      if (mergedPayload.title && mergedPayload.url) {
+        await writeSilTvDefaultMovie(keepDoc.id, mergedPayload, bearerToken, true);
+        merged += 1;
+      }
+
+      for (const item of group) {
+        if (item.id === keepDoc.id) continue;
+        try {
+          await fsDeleteDoc(`defaultMovies/${item.id}`, bearerToken);
+          removed += 1;
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    if (subMapDirty) writeSubMap(subMap);
+
+    return res.status(200).json({
+      ok: true,
+      merged,
+      removed,
+      message:
+        removed > 0
+          ? `Curățare finalizată: ${removed} duplicate șterse și ${merged} filme unite (cu datele TMDB și subtitrările păstrate).`
+          : 'Catalogul este deja curat — nu există filme duplicate.',
+    });
+  } catch (err) {
+    console.error('Dedupe movies error:', err instanceof Error ? err.message : err);
+    return res.status(500).json({ ok: false, error: 'Eroare la curățarea duplicatelor.' });
+  }
 });
 // === ZONAFILME -> SILTV SYNC RECEIVER END ===
 

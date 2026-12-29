@@ -886,6 +886,33 @@ export const AdminContentSection: React.FC = () => {
   const [fetchingTmdbForm, setFetchingTmdbForm] = useState(false);
   const [enrichingTmdbId, setEnrichingTmdbId] = useState<string | null>(null);
   const [bulkTmdbRunning, setBulkTmdbRunning] = useState(false);
+  const [dedupingMovies, setDedupingMovies] = useState(false);
+
+  const handleDedupeMovies = async () => {
+    setDedupingMovies(true);
+    setStatusNotice('Se scanează și se curăță filmele duplicate...');
+    try {
+      const token = await getIdToken();
+      if (!token) {
+        setStatusNotice('Sesiunea de admin lipsește.');
+        return;
+      }
+      const res = await fetch('/api/admin/dedupe-movies', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: '{}',
+      });
+      const data = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
+      setStatusNotice(data?.message || data?.error || 'Curățarea duplicatelor s-a încheiat.');
+    } catch {
+      setStatusNotice('Eroare la comunicarea cu serverul pentru curățarea duplicatelor.');
+    } finally {
+      setDedupingMovies(false);
+    }
+  };
 
   const handleFetchTmdbForForm = async () => {
     const q = movieForm.title.trim();
@@ -2361,6 +2388,16 @@ export const AdminContentSection: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={dedupingMovies || movies.length === 0}
+                  onClick={handleDedupeMovies}
+                  title="Unește filmele duplicate (păstrează metadatele TMDB și subtitrările) și șterge copiile"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{dedupingMovies ? 'Se curăță...' : 'Curăță duplicate'}</span>
+                </button>
                 <button
                   type="button"
                   disabled={bulkTmdbRunning || movies.length === 0}
