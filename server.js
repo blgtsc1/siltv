@@ -1245,7 +1245,19 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', true);
 app.use(applySecurityHeaders);
-app.use(express.json({ limit: '2mb' }));
+const jsonParserDefault = express.json({ limit: '2mb' });
+const jsonParserSubtitle = express.json({ limit: '6mb' });
+const jsonParserSync = express.json({ limit: '25mb' });
+app.use((req, res, next) => {
+  const p = req.path || '';
+  if (p === '/api/admin/sync-from-zonafilme' || p === '/api/admin/sync-zonafilme') {
+    return jsonParserSync(req, res, next);
+  }
+  if (p === '/api/subtitles/upload') {
+    return jsonParserSubtitle(req, res, next);
+  }
+  return jsonParserDefault(req, res, next);
+});
 
 // === SILTV_IP_BLOCK_SYSTEM ===
 const BLOCKED_IPS_FILE = path.resolve(__dirname, 'data', 'blocked-ips.json');
@@ -3221,6 +3233,268 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, express.js
   });
 });
 // === ZONAFILME -> SILTV SYNC RECEIVER END ===
+
+// === SILTV ADMIN TMDB METADATA API START ===
+const SILTV_TMDB_BASE = 'https://api.themoviedb.org/3';
+const SILTV_TMDB_IMG = 'https://image.tmdb.org/t/p/w500';
+const SILTV_TMDB_GENRE_MAP = {
+  28: 'Acțiune',
+  12: 'Aventură',
+  16: 'Animație',
+  35: 'Comedie',
+  80: 'Crimă',
+  99: 'Documentar',
+  18: 'Dramă',
+  10751: 'Familie',
+  14: 'Fantezie',
+  36: 'Istoric',
+  27: 'Horror',
+  10402: 'Muzical',
+  9648: 'Mister',
+  10749: 'Romantic',
+  878: 'SF',
+  10770: 'Film TV',
+  53: 'Thriller',
+  10752: 'Război',
+  37: 'Western',
+  10759: 'Acțiune',
+  10762: 'Familie',
+  10765: 'SF',
+  10766: 'Dramă',
+  10768: 'Război',
+};
+
+function extractSilTvTmdbId(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  const m = trimmed.match(/themoviedb\.org\/(movie|tv)\/(\d+)/i);
+  return m && m[2] ? m[2] : null;
+}
+
+async function fetchSilTvTmdb(apiPath, apiKey) {
+  const isBearer = apiKey.startsWith('eyJ') && apiKey.length > 60;
+  const sep = apiPath.includes('?') ? '&' : '?';
+  const url = isBearer
+    ? `${SILTV_TMDB_BASE}${apiPath}`
+    : `${SILTV_TMDB_BASE}${apiPath}${sep}api_key=${encodeURIComponent(apiKey)}`;
+  const headers = { Accept: 'application/json' };
+  if (isBearer) headers.Authorization = `Bearer ${apiKey}`;
+  return fetch(url, { headers, signal: AbortSignal.timeout(12_000) });
+}
+
+async function translateSilTvEnToRo(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chunks = [];
+  const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [clean];
+  let cur = '';
+  for (const s of sentences) {
+    const part = s.trim();
+    if (!part) continue;
+    if ((cur ? `${cur} ${part}` : part).length <= 450) {
+      cur = cur ? `${cur} ${part}` : part;
+    } else {
+      if (cur) chunks.push(cur);
+      cur = part.length <= 450 ? part : part.slice(0, 450);
+    }
+  }
+  if (cur) chunks.push(cur);
+  const out = [];
+  for (const chunk of chunks) {
+    try {
+      const r = await fetch(
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en|ro`,
+        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6_000) }
+      );
+      if (r.ok) {
+        const d = await r.json();
+        const t = d?.responseData?.translatedText?.trim();
+        if (d?.responseStatus === 200 && !d?.quotaFinished && t) {
+          out.push(t);
+          continue;
+        }
+      }
+    } catch {
+      // keep original chunk
+    }
+    out.push(chunk);
+  }
+  return out.join(' ').trim() || clean;
+}
+
+function pickSilTvYoutubeTrailer(videos) {
+  if (!Array.isArray(videos)) return '';
+  const yt = videos.filter((v) => String(v?.site || '').toLowerCase() === 'youtube' && v?.key);
+  if (yt.length === 0) return '';
+  const best =
+    yt.find((v) => v.type === 'Trailer' && v.official) ||
+    yt.find((v) => v.type === 'Trailer') ||
+    yt.find((v) => v.type === 'Teaser') ||
+    yt[0];
+  return best?.key ? `https://www.youtube.com/watch?v=${best.key}` : '';
+}
+
+app.get('/api/admin/tmdb', requireAuth, requireAdmin, async (req, res) => {
+  const clientIp = extractClientIp(req);
+  if (!checkRateLimit(analyticsRateMap, `admin_tmdb:${clientIp}`, 180, 60_000)) {
+    return res.status(429).json({ error: 'Prea multe cereri către TMDB. Încearcă peste câteva secunde.' });
+  }
+
+  const apiKey = String(process.env.TMDB_API_KEY || process.env.VITE_TMDB_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'CHEIA_TA_TMDB') {
+    return res.status(500).json({ error: 'Cheia TMDB_API_KEY nu este configurată pe serverul SilTV.' });
+  }
+
+  const input = String(req.query.input || '').trim();
+  const queryTitle = String(req.query.query || '').trim();
+  const queryYear = String(req.query.year || '').trim();
+  const mediaTypeParam = String(req.query.mediaType || '').trim().toLowerCase();
+  const isTv = mediaTypeParam === 'tv' || /themoviedb\.org\/tv\/\d+/i.test(input);
+  const kind = isTv ? 'tv' : 'movie';
+  const yearKey = isTv ? 'first_air_date_year' : 'year';
+  let tmdbId = extractSilTvTmdbId(input);
+
+  try {
+    if (!tmdbId && queryTitle) {
+      const candidates = Array.from(
+        new Set(
+          [
+            queryTitle.replace(/\(\d{4}\)/g, '').trim(),
+            (queryTitle.split(/\s+[-–—:]\s+/)[0] || '').replace(/\(\d{4}\)/g, '').trim(),
+          ].filter((c) => c.length >= 2)
+        )
+      );
+      const parsedYear = /^\d{4}$/.test(queryYear) ? queryYear : '';
+
+      for (const candidate of candidates) {
+        if (parsedYear) {
+          const r1 = await fetchSilTvTmdb(
+            `/search/${kind}?query=${encodeURIComponent(candidate)}&language=ro-RO&include_adult=false&${yearKey}=${encodeURIComponent(parsedYear)}`,
+            apiKey
+          );
+          if (r1.ok) {
+            const d1 = await r1.json();
+            if (d1?.results?.[0]?.id) {
+              tmdbId = String(d1.results[0].id);
+              break;
+            }
+          }
+        }
+        const r2 = await fetchSilTvTmdb(
+          `/search/${kind}?query=${encodeURIComponent(candidate)}&language=ro-RO&include_adult=false`,
+          apiKey
+        );
+        if (r2.ok) {
+          const d2 = await r2.json();
+          if (d2?.results?.[0]?.id) {
+            tmdbId = String(d2.results[0].id);
+            break;
+          }
+        }
+      }
+    }
+
+    if (!tmdbId) {
+      return res.status(queryTitle ? 404 : 400).json({
+        error: queryTitle
+          ? `Nu a fost găsit niciun titlu pe TMDB pentru „${queryTitle}”.`
+          : 'Introdu un titlu de film, un ID TMDB sau un link themoviedb.org.',
+      });
+    }
+
+    const roRes = await fetchSilTvTmdb(
+      `/${kind}/${tmdbId}?language=ro-RO&append_to_response=credits,videos`,
+      apiKey
+    );
+    if (roRes.status === 401) {
+      return res.status(401).json({ error: 'Cheia API TMDB este invalidă sau expirată.' });
+    }
+    if (roRes.status === 429) {
+      return res.status(429).json({ error: 'Limita TMDB a fost atinsă temporar. Încearcă din nou.' });
+    }
+    if (!roRes.ok) {
+      return res.status(roRes.status === 404 ? 404 : 502).json({
+        error: `Eroare la preluarea datelor din TMDB (HTTP ${roRes.status}).`,
+      });
+    }
+
+    const roData = await roRes.json();
+    let plot = String(roData?.overview || '').trim();
+    let trailerUrl = pickSilTvYoutubeTrailer(roData?.videos?.results);
+
+    if (!plot || !trailerUrl) {
+      const enRes = await fetchSilTvTmdb(
+        `/${kind}/${tmdbId}?language=en-US&append_to_response=videos`,
+        apiKey
+      );
+      if (enRes.ok) {
+        const enData = await enRes.json();
+        if (!plot && enData?.overview) {
+          plot = await translateSilTvEnToRo(enData.overview);
+        }
+        if (!trailerUrl) {
+          trailerUrl = pickSilTvYoutubeTrailer(enData?.videos?.results);
+        }
+      }
+    }
+
+    const dateStr = String((isTv ? roData?.first_air_date : roData?.release_date) || '');
+    const year = /^\d{4}/.test(dateStr) ? dateStr.slice(0, 4) : '';
+    const genres = Array.from(
+      new Set(
+        (Array.isArray(roData?.genres) ? roData.genres : [])
+          .map((g) => SILTV_TMDB_GENRE_MAP[g.id] || g.name)
+          .filter(Boolean)
+      )
+    ).slice(0, 8);
+    const cast = (Array.isArray(roData?.credits?.cast) ? roData.credits.cast : [])
+      .slice(0, 8)
+      .map((c) => String(c?.name || '').trim())
+      .filter(Boolean)
+      .join(', ');
+    const director = (Array.isArray(roData?.credits?.crew) ? roData.credits.crew : [])
+      .filter((c) => c?.job === 'Director' && c?.name)
+      .map((c) => String(c.name).trim())
+      .slice(0, 3)
+      .join(', ');
+    const ratingVal =
+      typeof roData?.vote_average === 'number' && roData.vote_average > 0
+        ? (Math.round(roData.vote_average * 10) / 10).toFixed(1)
+        : '';
+    const runtimeMin = isTv
+      ? Array.isArray(roData?.episode_run_time) && roData.episode_run_time[0] > 0
+        ? Math.trunc(roData.episode_run_time[0])
+        : 0
+      : typeof roData?.runtime === 'number' && roData.runtime > 0
+      ? Math.trunc(roData.runtime)
+      : 0;
+    const duration = runtimeMin > 0 ? `${runtimeMin} min` : '';
+    const title = String(
+      (isTv ? roData?.name || roData?.original_name : roData?.title || roData?.original_title) || ''
+    ).trim();
+    const poster = roData?.poster_path ? `${SILTV_TMDB_IMG}${roData.poster_path}` : '';
+
+    return res.status(200).json({
+      tmdbId: String(roData?.id || tmdbId),
+      title: title.slice(0, 200),
+      year,
+      rating: ratingVal,
+      duration,
+      genres,
+      genre: genres.join(', ').slice(0, 200),
+      plot: plot.slice(0, 4000),
+      cast: cast.slice(0, 1000),
+      director: director.slice(0, 300),
+      poster: poster.slice(0, 2000),
+      trailerUrl: trailerUrl.slice(0, 500),
+    });
+  } catch (err) {
+    console.error('SilTV TMDB fetch error:', err instanceof Error ? err.message : err);
+    return res.status(500).json({ error: 'Eroare de rețea la comunicarea cu TMDB.' });
+  }
+});
+// === SILTV ADMIN TMDB METADATA API END ===
 
 // === SILTV LIVE SUPPORT CHAT API START ===
 const CHAT_DATA_FILE = _ytPath.join(__dirname, 'data', 'private-chats.json');

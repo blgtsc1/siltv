@@ -47,6 +47,7 @@ import {
   ONLINE_MOVIE_CATEGORY_PRESETS,
   ONLINE_SERIES_CATEGORY_PRESETS,
 } from '@/lib/vodCatalog';
+import { fetchSilTvTmdbMetadata } from '@/lib/tmdbClient';
 import type {
   DefaultCategoryData,
   DefaultChannelData,
@@ -882,6 +883,161 @@ export const AdminContentSection: React.FC = () => {
 
   const [subUploading, setSubUploading] = useState(false);
   const [syncingZonaFilme, setSyncingZonaFilme] = useState(false);
+  const [fetchingTmdbForm, setFetchingTmdbForm] = useState(false);
+  const [enrichingTmdbId, setEnrichingTmdbId] = useState<string | null>(null);
+  const [bulkTmdbRunning, setBulkTmdbRunning] = useState(false);
+
+  const handleFetchTmdbForForm = async () => {
+    const q = movieForm.title.trim();
+    if (!q) {
+      setStatusNotice('Introdu titlul filmului (sau ID/link TMDB) înainte de completarea din TMDB.');
+      return;
+    }
+    setFetchingTmdbForm(true);
+    try {
+      const token = await getIdToken();
+      if (!token) {
+        setStatusNotice('Sesiunea de admin lipsește. Reîncarcă pagina și încearcă din nou.');
+        return;
+      }
+      const isIdOrUrl = /^\d+$/.test(q) || /themoviedb\.org\//i.test(q);
+      const data = await fetchSilTvTmdbMetadata(
+        token,
+        isIdOrUrl ? { input: q } : { query: q, year: movieForm.year.trim() }
+      );
+      setMovieForm((prev) => ({
+        ...prev,
+        title: isIdOrUrl && data.title ? data.title : prev.title || data.title,
+        poster: data.poster || prev.poster,
+        year: data.year || prev.year,
+        rating: data.rating || prev.rating,
+        duration: data.duration || prev.duration,
+        genre: data.genre || prev.genre,
+        plot: data.plot || prev.plot,
+        cast: data.cast || prev.cast,
+        director: data.director || prev.director,
+        trailerUrl: data.trailerUrl || prev.trailerUrl,
+      }));
+      setStatusNotice(
+        `Date TMDB preluate pentru „${data.title || q}” (${data.year || '—'}${data.rating ? ` · ★ ${data.rating}` : ''}). Apasă Salvează!`
+      );
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : 'Nu s-au putut prelua date din TMDB.');
+    } finally {
+      setFetchingTmdbForm(false);
+    }
+  };
+
+  const handleEnrichSingleTmdb = async (m: DefaultMovieData) => {
+    setEnrichingTmdbId(m.id);
+    try {
+      const token = await getIdToken();
+      if (!token) {
+        setStatusNotice('Sesiunea de admin lipsește.');
+        return;
+      }
+      const data = await fetchSilTvTmdbMetadata(token, {
+        query: m.title,
+        year: m.year || '',
+      });
+      const updatedMovie: Omit<DefaultMovieData, 'updatedAt'> & { id: string } = {
+        ...m,
+        poster: data.poster || m.poster || '',
+        year: data.year || m.year || '',
+        rating: data.rating || m.rating || '',
+        duration: data.duration || m.duration || '',
+        genre: data.genre || m.genre || '',
+        plot: data.plot || m.plot || '',
+        cast: data.cast || m.cast || '',
+        director: data.director || m.director || '',
+        trailerUrl: data.trailerUrl || m.trailerUrl || '',
+      };
+      const payload = buildCleanMovieDoc(updatedMovie);
+      try {
+        await setDoc(doc(db, 'defaultMovies', m.id), payload);
+      } catch {
+        if ('subtitleUrl' in payload) {
+          const clean = { ...payload };
+          delete clean.subtitleUrl;
+          await setDoc(doc(db, 'defaultMovies', m.id), clean);
+        }
+      }
+      await fetch('/api/admin/sync-zonafilme', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ movie: updatedMovie }),
+      }).catch(() => {});
+      setStatusNotice(
+        `TMDB actualizat pentru „${m.title}” (${data.year || '—'}${data.rating ? ` · ★ ${data.rating}` : ''}).`
+      );
+    } catch (err) {
+      setStatusNotice(
+        `TMDB (${m.title}): ${err instanceof Error ? err.message : 'Nu s-au găsit date.'}`
+      );
+    } finally {
+      setEnrichingTmdbId(null);
+    }
+  };
+
+  const handleBulkTmdbEnrich = async () => {
+    const targets = movies.filter(
+      (m) =>
+        m.enabled !== false &&
+        m.title?.trim() &&
+        (!m.rating || !m.poster || !m.plot || !m.cast || !m.duration)
+    );
+    if (targets.length === 0) {
+      setStatusNotice('Toate filmele active au deja metadate TMDB completate.');
+      return;
+    }
+    setBulkTmdbRunning(true);
+    let updated = 0;
+    let failed = 0;
+    try {
+      const token = await getIdToken();
+      if (!token) {
+        setStatusNotice('Sesiunea de admin lipsește.');
+        return;
+      }
+      for (let i = 0; i < targets.length; i++) {
+        const m = targets[i];
+        setStatusNotice(`TMDB Auto: ${i + 1}/${targets.length} — ${m.title}...`);
+        try {
+          const data = await fetchSilTvTmdbMetadata(token, { query: m.title, year: m.year || '' });
+          const nextDoc = buildCleanMovieDoc({
+            ...m,
+            poster: data.poster || m.poster || '',
+            year: data.year || m.year || '',
+            rating: data.rating || m.rating || '',
+            duration: data.duration || m.duration || '',
+            genre: data.genre || m.genre || '',
+            plot: data.plot || m.plot || '',
+            cast: data.cast || m.cast || '',
+            director: data.director || m.director || '',
+            trailerUrl: data.trailerUrl || m.trailerUrl || '',
+          });
+          try {
+            await setDoc(doc(db, 'defaultMovies', m.id), nextDoc);
+          } catch {
+            if ('subtitleUrl' in nextDoc) {
+              const clean = { ...nextDoc };
+              delete clean.subtitleUrl;
+              await setDoc(doc(db, 'defaultMovies', m.id), clean);
+            }
+          }
+          updated += 1;
+        } catch {
+          failed += 1;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      setStatusNotice(
+        `TMDB Auto finalizat: ${updated} filme actualizate${failed > 0 ? `, ${failed} negăsite` : ''}.`
+      );
+    } finally {
+      setBulkTmdbRunning(false);
+    }
+  };
   const handleAdminSubtitleFile = async (file: File) => {
     setSubUploading(true);
     try {
@@ -1040,41 +1196,60 @@ export const AdminContentSection: React.FC = () => {
         setStatusNotice('Sesiunea de admin lipsește. Reîncarcă pagina și încearcă din nou.');
         return;
       }
-      const res = await fetch('/api/admin/sync-zonafilme', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          movies: enabledMovies.map((m) => ({
-            id: m.id,
-            title: m.title,
-            group: m.group,
-            url: m.url,
-            poster: m.poster || '',
-            year: m.year || '',
-            rating: m.rating || '',
-            duration: m.duration || '',
-            genre: m.genre || '',
-            plot: m.plot || '',
-            cast: m.cast || '',
-            director: m.director || '',
-            trailerUrl: m.trailerUrl || '',
-            subtitleUrl: m.subtitleUrl || '',
-            enabled: m.enabled !== false,
-          })),
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as {
-        message?: string;
-        error?: string;
-      } | null;
-      if (!res.ok) {
-        setStatusNotice(data?.error || 'Sincronizarea către ZonaFilme a eșuat.');
-      } else {
-        setStatusNotice(data?.message || 'Filmele au fost sincronizate pe ZonaFilme.');
+      const BATCH_SIZE = 5;
+      let totalCreated = 0;
+      let totalUpdated = 0;
+      let totalSubs = 0;
+      let totalErrors = 0;
+      for (let i = 0; i < enabledMovies.length; i += BATCH_SIZE) {
+        const chunk = enabledMovies.slice(i, i + BATCH_SIZE);
+        setStatusNotice(
+          `Sincronizare ZonaFilme: ${Math.min(i + chunk.length, enabledMovies.length)}/${enabledMovies.length}...`
+        );
+        const res = await fetch('/api/admin/sync-zonafilme', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            movies: chunk.map((m) => ({
+              id: m.id,
+              title: m.title,
+              group: m.group,
+              url: m.url,
+              poster: m.poster || '',
+              year: m.year || '',
+              rating: m.rating || '',
+              duration: m.duration || '',
+              genre: m.genre || '',
+              plot: m.plot || '',
+              cast: m.cast || '',
+              director: m.director || '',
+              trailerUrl: m.trailerUrl || '',
+              subtitleUrl: m.subtitleUrl || '',
+              enabled: m.enabled !== false,
+            })),
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          created?: number;
+          updated?: number;
+          subtitlesSynced?: number;
+          errors?: string[];
+        } | null;
+        if (!res.ok || !data) {
+          totalErrors += chunk.length;
+        } else {
+          totalCreated += Number(data.created || 0);
+          totalUpdated += Number(data.updated || 0);
+          totalSubs += Number(data.subtitlesSynced || 0);
+          totalErrors += Array.isArray(data.errors) ? data.errors.length : 0;
+        }
       }
+      setStatusNotice(
+        `Sincronizare ZonaFilme: ${totalCreated} adăugate, ${totalUpdated} actualizate${totalSubs > 0 ? `, ${totalSubs} subtitrări` : ''}${totalErrors > 0 ? `, ${totalErrors} erori` : ''}.`
+      );
     } catch {
       setStatusNotice('Nu s-a putut contacta serverul pentru sincronizarea ZonaFilme.');
     } finally {
@@ -2188,6 +2363,16 @@ export const AdminContentSection: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={bulkTmdbRunning || movies.length === 0}
+                  onClick={handleBulkTmdbEnrich}
+                  title="Completează automat poster HD, rating, sinopsis RO, actori și trailer din TMDB"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${bulkTmdbRunning ? 'animate-spin' : ''}`} />
+                  <span>{bulkTmdbRunning ? 'TMDB în curs...' : 'TMDB Auto'}</span>
+                </button>
+                <button
+                  type="button"
                   disabled={syncingZonaFilme || movies.length === 0}
                   onClick={handleBulkSyncZonaFilme}
                   title="Copiază toate filmele active din SilTV (+ subtitrările) și pe zonafilme.com"
@@ -2246,14 +2431,26 @@ export const AdminContentSection: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  value={movieForm.title}
-                  onChange={(e) => setMovieForm({ ...movieForm, title: e.target.value })}
-                  placeholder={subTab === 'cartoons' ? 'Titlu desen animat *' : 'Titlu film online *'}
-                  className="sm:col-span-2 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
-                />
+                <div className="sm:col-span-2 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={movieForm.title}
+                    onChange={(e) => setMovieForm({ ...movieForm, title: e.target.value })}
+                    placeholder={subTab === 'cartoons' ? 'Titlu desen sau ID TMDB *' : 'Titlu film sau ID TMDB *'}
+                    className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={fetchingTmdbForm || !movieForm.title.trim()}
+                    onClick={handleFetchTmdbForForm}
+                    title="Completează automat metadatele din TMDB"
+                    className="h-9 px-2.5 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 text-xs font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 ${fetchingTmdbForm ? 'animate-spin' : ''}`} />
+                    <span>{fetchingTmdbForm ? '...' : 'TMDB'}</span>
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
@@ -2475,6 +2672,16 @@ export const AdminContentSection: React.FC = () => {
                         />
                         <span>Activ</span>
                       </label>
+                      <button
+                        type="button"
+                        disabled={enrichingTmdbId === m.id}
+                        onClick={() => handleEnrichSingleTmdb(m)}
+                        title="Preia poster, rating, sinopsis și trailer din TMDB"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                      >
+                        <Sparkles className={`w-3 h-3 ${enrichingTmdbId === m.id ? 'animate-spin' : ''}`} />
+                        {enrichingTmdbId === m.id ? '...' : 'TMDB'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => testStreamUrl(m.url, m.title)}

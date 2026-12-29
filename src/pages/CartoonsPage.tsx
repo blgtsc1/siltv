@@ -24,6 +24,7 @@ import { useRatings } from '@/contexts/RatingsContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { detectWebMoviePlayback, isValidHttpUrl } from '@/lib/webMovieHelper';
 import { CARTOON_CATEGORY_PRESETS, isCartoonCategory } from '@/lib/vodCatalog';
+import { fetchSilTvTmdbMetadata } from '@/lib/tmdbClient';
 import { preserveScrollPosition } from '@/lib/scrollPreserve';
 import type { MovieItem } from '@/types/siltv';
 
@@ -67,7 +68,46 @@ export const CartoonsPage: React.FC = () => {
   const [showOptionalFields, setShowOptionalFields] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
   const [subUploading, setSubUploading] = useState(false);
+  const [fetchingTmdb, setFetchingTmdb] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const handleFetchTmdb = async () => {
+    const q = form.title.trim();
+    if (!q) {
+      setFormError('Introdu titlul desenului sau un ID/link TMDB.');
+      return;
+    }
+    setFormError(null);
+    setFetchingTmdb(true);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('Autentificare admin necesară pentru TMDB.');
+      const isIdOrUrl = /^\d+$/.test(q) || /themoviedb\.org\//i.test(q);
+      const data = await fetchSilTvTmdbMetadata(
+        token,
+        isIdOrUrl ? { input: q } : { query: q, year: form.year.trim() }
+      );
+      setForm((prev) => ({
+        ...prev,
+        title: isIdOrUrl && data.title ? data.title : prev.title || data.title,
+        poster: data.poster || prev.poster,
+        year: data.year || prev.year,
+        rating: data.rating || prev.rating,
+        duration: data.duration || prev.duration,
+        genre: data.genre || prev.genre,
+        plot: data.plot || prev.plot,
+        cast: data.cast || prev.cast,
+        director: data.director || prev.director,
+        trailerUrl: data.trailerUrl || prev.trailerUrl,
+      }));
+      setShowOptionalFields(true);
+      showToast(`TMDB completat: ${data.title || q}${data.rating ? ` (★ ${data.rating})` : ''}`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Nu s-au putut prelua date din TMDB.');
+    } finally {
+      setFetchingTmdb(false);
+    }
+  };
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -357,15 +397,29 @@ export const CartoonsPage: React.FC = () => {
                 <label className="block text-xs font-medium text-[var(--text-secondary)]">
                   Titlu desen *
                 </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={200}
-                  value={form.title}
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  placeholder="Ex: Tom & Jerry, Frozen, Shrek..."
-                  className="w-full h-11 px-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-sm focus:outline-none focus:border-[var(--accent)]"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    required
+                    maxLength={200}
+                    value={form.title}
+                    onChange={(e) => setForm({ ...form, title: e.target.value })}
+                    placeholder="Ex: Tom & Jerry, Frozen, Shrek sau ID TMDB..."
+                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-sm focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={fetchingTmdb || !form.title.trim()}
+                      onClick={handleFetchTmdb}
+                      title="Completează automat datele desenului din TMDB"
+                      className="h-11 px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${fetchingTmdb ? 'animate-spin' : ''}`} />
+                      <span>{fetchingTmdb ? 'Caut...' : 'TMDB'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-1.5">
