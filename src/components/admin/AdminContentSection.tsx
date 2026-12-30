@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { triggerAdminCacheRefresh } from '@/lib/publicBootstrap';
 import { useAuth } from '@/contexts/AuthContext';
 import { parseM3uText } from '@/lib/m3uParser';
 import { preserveScrollPosition } from '@/lib/scrollPreserve';
@@ -497,6 +498,7 @@ export const AdminContentSection: React.FC = () => {
         setLiveFilter('all');
       }
       setLiveGenreFilter('Toate');
+      triggerAdminCacheRefresh().catch(() => {});
 
       if (mode === 'dedupe') {
         setStatusNotice(
@@ -596,6 +598,7 @@ export const AdminContentSection: React.FC = () => {
       });
       setSelectedLiveIds(new Set());
       setConfirmDeleteSelectedLive(false);
+      triggerAdminCacheRefresh().catch(() => {});
       setStatusNotice(
         targets.length === 1
           ? 'A fost șters definitiv 1 post selectat.'
@@ -615,6 +618,7 @@ export const AdminContentSection: React.FC = () => {
     const restoreScroll = preserveScrollPosition();
     try {
       await deleteDoc(doc(db, 'defaultChannels', id));
+      triggerAdminCacheRefresh().catch(() => {});
       setSelectedLiveIds((prev) => {
         if (!prev.has(id)) return prev;
         const next = new Set(prev);
@@ -633,6 +637,7 @@ export const AdminContentSection: React.FC = () => {
     const restoreScroll = preserveScrollPosition();
     try {
       await deleteDoc(doc(db, 'defaultCategories', id));
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `defaultCategories/${id}`);
     } finally {
@@ -644,6 +649,7 @@ export const AdminContentSection: React.FC = () => {
     const restoreScroll = preserveScrollPosition();
     try {
       await deleteDoc(doc(db, 'defaultEpgSources', id));
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `defaultEpgSources/${id}`);
     } finally {
@@ -655,6 +661,7 @@ export const AdminContentSection: React.FC = () => {
     const restoreScroll = preserveScrollPosition();
     try {
       await deleteDoc(doc(db, 'defaultMovies', id));
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `defaultMovies/${id}`);
     } finally {
@@ -666,6 +673,7 @@ export const AdminContentSection: React.FC = () => {
     const restoreScroll = preserveScrollPosition();
     try {
       await deleteDoc(doc(db, 'defaultSeries', id));
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `defaultSeries/${id}`);
     } finally {
@@ -696,6 +704,7 @@ export const AdminContentSection: React.FC = () => {
         targets.forEach((id) => delete next[id]);
         return next;
       });
+      triggerAdminCacheRefresh().catch(() => {});
       setSelectedLiveIds((prev) => {
         if (prev.size === 0) return prev;
         const next = new Set(prev);
@@ -728,6 +737,7 @@ export const AdminContentSection: React.FC = () => {
       order: channels.length,
       updatedAt: serverTimestamp(),
     });
+    triggerAdminCacheRefresh().catch(() => {});
     setNewCh({
       name: '',
       number: channels.length + 2,
@@ -757,6 +767,7 @@ export const AdminContentSection: React.FC = () => {
       });
     });
     await batch.commit();
+    triggerAdminCacheRefresh().catch(() => {});
   };
 
   const importM3uLiveDefaults = async (file: File) => {
@@ -872,6 +883,7 @@ export const AdminContentSection: React.FC = () => {
           skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicate ignorate)` : ''
         }.`
       );
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       setStatusNotice(
         err instanceof Error ? `Eroare import M3U Live: ${err.message}` : 'Eroare la importul M3U Live.'
@@ -997,6 +1009,7 @@ export const AdminContentSection: React.FC = () => {
       setStatusNotice(
         `TMDB actualizat pentru „${m.title}” (${data.year || '—'}${data.rating ? ` · ★ ${data.rating}` : ''}).`
       );
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       setStatusNotice(
         `TMDB (${m.title}): ${err instanceof Error ? err.message : 'Nu s-au găsit date.'}`
@@ -1061,6 +1074,7 @@ export const AdminContentSection: React.FC = () => {
       setStatusNotice(
         `TMDB Auto finalizat: ${updated} filme actualizate${failed > 0 ? `, ${failed} negăsite` : ''}.`
       );
+      if (updated > 0) triggerAdminCacheRefresh().catch(() => {});
     } finally {
       setBulkTmdbRunning(false);
     }
@@ -1164,6 +1178,7 @@ export const AdminContentSection: React.FC = () => {
     }
 
     let syncNote = '';
+    triggerAdminCacheRefresh().catch(() => {});
     if (token) {
       try {
         const syncRes = await fetch('/api/admin/sync-zonafilme', {
@@ -1313,6 +1328,7 @@ export const AdminContentSection: React.FC = () => {
 
   const toggleMovieEnabled = async (m: DefaultMovieData, enabled: boolean) => {
     await setDoc(doc(db, 'defaultMovies', m.id), buildCleanMovieDoc({ ...m, enabled }));
+    triggerAdminCacheRefresh().catch(() => {});
   };
 
   const importM3uMovies = async (file: File) => {
@@ -1374,6 +1390,7 @@ export const AdminContentSection: React.FC = () => {
         await batch.commit();
       }
       setStatusNotice(`Importate ${items.length} titluri VOD în categoria „${movieImportGroup}”.`);
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       setStatusNotice(
         err instanceof Error ? `Eroare import M3U VOD: ${err.message}` : 'Eroare la importul M3U VOD.'
@@ -1448,6 +1465,7 @@ export const AdminContentSection: React.FC = () => {
       order: existing ? existing.order : seriesList.length,
     });
     await setDoc(doc(db, 'defaultSeries', id), payload);
+    triggerAdminCacheRefresh().catch(() => {});
     setStatusNotice(
       editingSeriesId
         ? 'Serialul a fost actualizat.'
@@ -1475,6 +1493,7 @@ export const AdminContentSection: React.FC = () => {
 
   const toggleSeriesEnabled = async (s: DefaultSeriesData, enabled: boolean) => {
     await setDoc(doc(db, 'defaultSeries', s.id), buildCleanSeriesDoc({ ...s, enabled }));
+    triggerAdminCacheRefresh().catch(() => {});
   };
 
   const handleAddEpisode = async (s: DefaultSeriesData, e: React.FormEvent) => {
@@ -1499,6 +1518,7 @@ export const AdminContentSection: React.FC = () => {
       doc(db, 'defaultSeries', s.id),
       buildCleanSeriesDoc({ ...s, episodes: nextEpisodes })
     );
+    triggerAdminCacheRefresh().catch(() => {});
     setEpisodeForm({
       seasonNumber: sn,
       episodeNumber: en + 1,
@@ -1550,6 +1570,7 @@ export const AdminContentSection: React.FC = () => {
       doc(db, 'defaultSeries', s.id),
       buildCleanSeriesDoc({ ...s, episodes: nextEpisodes })
     );
+    triggerAdminCacheRefresh().catch(() => {});
     setBatchEpText('');
     setShowBatchEpFor(null);
     setStatusNotice(`Adăugate ${added.length} episoade în Sezonul ${sn}.`);
@@ -1563,6 +1584,7 @@ export const AdminContentSection: React.FC = () => {
         doc(db, 'defaultSeries', s.id),
         buildCleanSeriesDoc({ ...s, episodes: nextEpisodes })
       );
+      triggerAdminCacheRefresh().catch(() => {});
     } finally {
       restoreScroll();
     }
@@ -2101,7 +2123,7 @@ export const AdminContentSection: React.FC = () => {
                               doc(db, 'defaultChannels', ch.id),
                               { ...ch, name: e.target.value.trim(), updatedAt: serverTimestamp() },
                               { merge: true }
-                            );
+                            ).then(() => triggerAdminCacheRefresh().catch(() => {}));
                           }
                         }}
                         className="h-8 px-2 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-subtle)] font-medium w-full sm:w-44 min-w-[120px]"
@@ -2122,7 +2144,9 @@ export const AdminContentSection: React.FC = () => {
                             doc(db, 'defaultChannels', ch.id),
                             { ...ch, group: nextGroup, updatedAt: serverTimestamp() },
                             { merge: true }
-                          ).catch((err) => {
+                          )
+                            .then(() => triggerAdminCacheRefresh().catch(() => {}))
+                            .catch((err) => {
                             try {
                               handleFirestoreError(err, OperationType.UPDATE, `defaultChannels/${ch.id}`);
                             } catch {
@@ -2183,7 +2207,7 @@ export const AdminContentSection: React.FC = () => {
                               doc(db, 'defaultChannels', ch.id),
                               { ...ch, enabled: e.target.checked, updatedAt: serverTimestamp() },
                               { merge: true }
-                            )
+                            ).then(() => triggerAdminCacheRefresh().catch(() => {}))
                           }
                         />
                         <span>Activ</span>
@@ -2243,6 +2267,7 @@ export const AdminContentSection: React.FC = () => {
                     isAdult: newCat.isAdult,
                     updatedAt: serverTimestamp(),
                   });
+                  triggerAdminCacheRefresh().catch(() => {});
                   setNewCat({ name: '', isAdult: false });
                 }}
                 className="px-4 py-2 rounded-xl bg-[var(--accent)] text-white font-medium"
@@ -2266,7 +2291,7 @@ export const AdminContentSection: React.FC = () => {
                           doc(db, 'defaultCategories', cat.id),
                           { ...cat, name: e.target.value.trim(), updatedAt: serverTimestamp() },
                           { merge: true }
-                        );
+                        ).then(() => triggerAdminCacheRefresh().catch(() => {}));
                       }
                     }}
                     className="h-7 px-2 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)] w-32"
@@ -2280,7 +2305,7 @@ export const AdminContentSection: React.FC = () => {
                           doc(db, 'defaultCategories', cat.id),
                           { ...cat, hidden: e.target.checked, updatedAt: serverTimestamp() },
                           { merge: true }
-                        )
+                        ).then(() => triggerAdminCacheRefresh().catch(() => {}))
                       }
                     />
                     <span>Ascuns</span>
@@ -2327,6 +2352,7 @@ export const AdminContentSection: React.FC = () => {
                     enabled: true,
                     updatedAt: serverTimestamp(),
                   });
+                  triggerAdminCacheRefresh().catch(() => {});
                   setNewEpg({ name: '', url: '', refreshHours: 12, offsetHours: 0 });
                 }}
                 className="h-9 px-4 rounded-xl bg-[var(--accent)] text-white font-medium"

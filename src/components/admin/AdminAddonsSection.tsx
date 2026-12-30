@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { triggerAdminCacheRefresh } from '@/lib/publicBootstrap';
 import type { TvAddonCategory, TvAddonItem, TvAddonType } from '@/types/siltv';
 
 const ADDON_TYPES: Array<{ value: TvAddonType; label: string; hint: string }> = [
@@ -544,6 +545,7 @@ export const AdminAddonsSection: React.FC = () => {
         payload.createdAt = serverTimestamp();
         await setDoc(doc(db, 'tvAddons', id), payload);
       }
+      triggerAdminCacheRefresh().catch(() => {});
 
       setNotice({
         kind: 'ok',
@@ -573,6 +575,7 @@ export const AdminAddonsSection: React.FC = () => {
         enabled: !item.enabled,
         updatedAt: serverTimestamp(),
       });
+      triggerAdminCacheRefresh().catch(() => {});
     } catch (err) {
       setNotice({
         kind: 'err',
@@ -586,6 +589,7 @@ export const AdminAddonsSection: React.FC = () => {
     setNotice(null);
     try {
       await deleteDoc(doc(db, 'tvAddons', item.id));
+      triggerAdminCacheRefresh().catch(() => {});
       if (item.fileName) {
         try {
           const token = await getIdToken();

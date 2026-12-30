@@ -1,14 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from 'firebase/firestore';
-import { auth, db, testConnection } from '@/lib/firebase';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
 import {
   DEFAULT_AUTH_PUBLIC,
   DEFAULT_BRANDING,
@@ -18,6 +10,13 @@ import {
   DEFAULT_PAYMENTS,
   DEFAULT_TEXTS,
 } from '@/lib/defaults';
+import {
+  fetchPublicBootstrap,
+  getCachedPublicBootstrap,
+  subscribePublicBootstrap,
+  triggerAdminCacheRefresh,
+  type PublicBootstrapData,
+} from '@/lib/publicBootstrap';
 import type {
   ActiveTheme,
   AuthPublicConfig,
@@ -45,11 +44,21 @@ const LOCAL_THEME_KEY = 'siltv_theme_preference_v1';
 function extractTimestampMs(val: unknown): number {
   if (!val) return Date.now();
   if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'object' && val !== null && 'toMillis' in val) {
-    const fn = (val as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') {
-      const ms = fn.call(val);
-      if (Number.isFinite(ms)) return ms;
+  if (typeof val === 'string') {
+    const parsed = Date.parse(val);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  if (typeof val === 'object' && val !== null) {
+    if ('toMillis' in val) {
+      const fn = (val as { toMillis?: () => number }).toMillis;
+      if (typeof fn === 'function') {
+        const ms = fn.call(val);
+        if (Number.isFinite(ms)) return ms;
+      }
+    }
+    if ('seconds' in val) {
+      const sec = Number((val as { seconds?: number }).seconds);
+      if (Number.isFinite(sec)) return sec * 1000;
     }
   }
   return Date.now();
@@ -82,6 +91,66 @@ function readStoredThemePreference(): ThemePreferenceMode {
   return 'auto';
 }
 
+function normalizeBrandingConfig(data?: Partial<BrandingConfig> | null): BrandingConfig {
+  if (!data || typeof data !== 'object') return DEFAULT_BRANDING;
+  const rawMenuOrder = (
+    Array.isArray(data.menuOrder) && data.menuOrder.length > 0
+      ? [...data.menuOrder]
+      : [...DEFAULT_BRANDING.menuOrder]
+  ).filter((k) => k !== 'series');
+  if (!rawMenuOrder.includes('cartoons')) {
+    const moviesIdx = rawMenuOrder.indexOf('movies');
+    if (moviesIdx >= 0) {
+      rawMenuOrder.splice(moviesIdx + 1, 0, 'cartoons');
+    } else {
+      rawMenuOrder.push('cartoons');
+    }
+  }
+  const mergedLabels: Record<string, string> = {
+    ...DEFAULT_BRANDING.menuLabels,
+    ...(data.menuLabels || {}),
+  };
+  delete mergedLabels.series;
+  if (
+    !mergedLabels.movies ||
+    /^filme(\s*(&|si|și)\s*desene)?$/i.test(String(mergedLabels.movies).trim())
+  ) {
+    mergedLabels.movies = 'Filme Online';
+  }
+  if (!mergedLabels.cartoons || !String(mergedLabels.cartoons).trim()) {
+    mergedLabels.cartoons = 'Desene';
+  }
+  return {
+    ...DEFAULT_BRANDING,
+    ...data,
+    menuOrder: rawMenuOrder,
+    menuLabels: mergedLabels,
+  };
+}
+
+function normalizeTextsConfig(incoming?: Partial<TextsConfig> | null): TextsConfig {
+  if (!incoming || typeof incoming !== 'object') return DEFAULT_TEXTS;
+  return {
+    ...DEFAULT_TEXTS,
+    ...incoming,
+    strings: {
+      ro: { ...DEFAULT_TEXTS.strings.ro, ...(incoming.strings?.ro || {}) },
+      en: { ...DEFAULT_TEXTS.strings.en, ...(incoming.strings?.en || {}) },
+      ...(incoming.strings || {}),
+    },
+  };
+}
+
+function normalizePaymentsConfig(incoming?: Partial<PaymentsConfig> | null): PaymentsConfig {
+  if (!incoming || typeof incoming !== 'object') return DEFAULT_PAYMENTS;
+  return {
+    ...DEFAULT_PAYMENTS,
+    ...incoming,
+    methods: Array.isArray(incoming.methods) ? incoming.methods : DEFAULT_PAYMENTS.methods,
+    plans: Array.isArray(incoming.plans) ? incoming.plans : DEFAULT_PAYMENTS.plans,
+  };
+}
+
 interface AppConfigContextValue {
   branding: BrandingConfig;
   contactConfig: ContactConfig;
@@ -108,6 +177,7 @@ interface AppConfigContextValue {
   toggleQuickTheme: () => void;
   updateFirestoreWinterMode: (enabled: boolean) => Promise<void>;
   savePaymentsConfig: (next: PaymentsConfig) => Promise<void>;
+  refreshPublicConfig: () => Promise<void>;
   t: (key: string, fallback?: string) => string;
   configReady: boolean;
 }
@@ -115,314 +185,161 @@ interface AppConfigContextValue {
 const AppConfigContext = createContext<AppConfigContextValue | null>(null);
 
 export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
-  const [logoVersion, setLogoVersion] = useState<number>(() => Date.now());
-  const [contactConfig, setContactConfig] = useState<ContactConfig>({});
-  const [donationsConfig, setDonationsConfig] = useState<DonationsConfig>({});
-  const [headerConfig, setHeaderConfig] = useState<HeaderConfig>({});
-  const [themeConfig, setThemeConfig] = useState<ThemeConfig>({});
-  const [seasonalConfig, setSeasonalConfig] = useState<SeasonalConfig>({});
-  const [texts, setTexts] = useState<TextsConfig>(DEFAULT_TEXTS);
-  const [authPublic, setAuthPublic] = useState<AuthPublicConfig>(DEFAULT_AUTH_PUBLIC);
-  const [features, setFeatures] = useState<FeaturesConfig>(DEFAULT_FEATURES);
-  const [limits, setLimits] = useState<LimitsConfig>(DEFAULT_LIMITS);
-  const [paymentsConfig, setPaymentsConfig] = useState<PaymentsConfig>(DEFAULT_PAYMENTS);
-  const [pages, setPages] = useState<Record<string, CmsPageData>>(DEFAULT_CMS_PAGES);
-  const [defaultChannels, setDefaultChannels] = useState<DefaultChannelData[]>([]);
-  const [defaultCategories, setDefaultCategories] = useState<DefaultCategoryData[]>([]);
-  const [defaultEpgSources, setDefaultEpgSources] = useState<DefaultEpgSourceData[]>([]);
-  const [defaultMovies, setDefaultMovies] = useState<DefaultMovieData[]>([]);
-  const [defaultSeries, setDefaultSeries] = useState<DefaultSeriesData[]>([]);
-  const [configReady, setConfigReady] = useState(false);
+  const initialBootstrap = useMemo(() => getCachedPublicBootstrap(), []);
+  const initialData = initialBootstrap?.hydrated ? initialBootstrap.data : null;
+
+  const [branding, setBranding] = useState<BrandingConfig>(() =>
+    normalizeBrandingConfig(initialData?.config?.branding)
+  );
+  const [logoVersion, setLogoVersion] = useState<number>(() =>
+    initialData?.config?.branding?.updatedAt
+      ? extractTimestampMs(initialData.config.branding.updatedAt)
+      : Date.now()
+  );
+  const [contactConfig, setContactConfig] = useState<ContactConfig>(
+    () => (initialData?.config?.contact as ContactConfig) || {}
+  );
+  const [donationsConfig, setDonationsConfig] = useState<DonationsConfig>(
+    () => (initialData?.config?.donations as DonationsConfig) || {}
+  );
+  const [headerConfig, setHeaderConfig] = useState<HeaderConfig>(
+    () => (initialData?.config?.header as HeaderConfig) || {}
+  );
+  const [themeConfig, setThemeConfig] = useState<ThemeConfig>(
+    () => (initialData?.config?.theme as ThemeConfig) || {}
+  );
+  const [seasonalConfig, setSeasonalConfig] = useState<SeasonalConfig>(
+    () => (initialData?.config?.seasonal as SeasonalConfig) || {}
+  );
+  const [texts, setTexts] = useState<TextsConfig>(() =>
+    normalizeTextsConfig(initialData?.config?.texts)
+  );
+  const [authPublic, setAuthPublic] = useState<AuthPublicConfig>(() => ({
+    ...DEFAULT_AUTH_PUBLIC,
+    ...(initialData?.config?.authPublic || {}),
+  }));
+  const [features, setFeatures] = useState<FeaturesConfig>(() => ({
+    ...DEFAULT_FEATURES,
+    ...(initialData?.config?.features || {}),
+  }));
+  const [limits, setLimits] = useState<LimitsConfig>(() => ({
+    ...DEFAULT_LIMITS,
+    ...(initialData?.config?.limits || {}),
+  }));
+  const [paymentsConfig, setPaymentsConfig] = useState<PaymentsConfig>(() =>
+    normalizePaymentsConfig(initialData?.config?.payments)
+  );
+  const [pages, setPages] = useState<Record<string, CmsPageData>>(() => {
+    const merged: Record<string, CmsPageData> = { ...DEFAULT_CMS_PAGES };
+    if (Array.isArray(initialData?.configPages)) {
+      initialData.configPages.forEach((p) => {
+        if (p && p.slug) merged[p.slug] = p;
+      });
+    }
+    return merged;
+  });
+  const [defaultChannels, setDefaultChannels] = useState<DefaultChannelData[]>(() =>
+    Array.isArray(initialData?.defaultChannels) ? initialData.defaultChannels : []
+  );
+  const [defaultCategories, setDefaultCategories] = useState<DefaultCategoryData[]>(() =>
+    Array.isArray(initialData?.defaultCategories) ? initialData.defaultCategories : []
+  );
+  const [defaultEpgSources, setDefaultEpgSources] = useState<DefaultEpgSourceData[]>(() =>
+    Array.isArray(initialData?.defaultEpgSources) ? initialData.defaultEpgSources : []
+  );
+  const [defaultMovies, setDefaultMovies] = useState<DefaultMovieData[]>(() =>
+    Array.isArray(initialData?.defaultMovies) ? initialData.defaultMovies : []
+  );
+  const [defaultSeries, setDefaultSeries] = useState<DefaultSeriesData[]>(() =>
+    Array.isArray(initialData?.defaultSeries) ? initialData.defaultSeries : []
+  );
+  const [configReady, setConfigReady] = useState<boolean>(() => Boolean(initialData));
 
   const [localThemePreference, setLocalThemePreferenceState] = useState<ThemePreferenceMode>(
     readStoredThemePreference
   );
 
-  // Live individual onSnapshot listeners for every document in config/*
-  useEffect(() => {
-    testConnection().catch(() => {});
+  const applyBootstrapToState = useCallback((data: PublicBootstrapData) => {
+    const cfg = data.config || {};
+    setBranding(normalizeBrandingConfig(cfg.branding));
+    if (cfg.branding?.updatedAt) {
+      setLogoVersion(extractTimestampMs(cfg.branding.updatedAt));
+    }
+    setContactConfig((cfg.contact as ContactConfig) || {});
+    setDonationsConfig((cfg.donations as DonationsConfig) || {});
+    setHeaderConfig((cfg.header as HeaderConfig) || {});
+    setThemeConfig((cfg.theme as ThemeConfig) || {});
+    setSeasonalConfig((cfg.seasonal as SeasonalConfig) || {});
+    setTexts(normalizeTextsConfig(cfg.texts));
+    setAuthPublic({ ...DEFAULT_AUTH_PUBLIC, ...(cfg.authPublic || {}) });
+    setFeatures({ ...DEFAULT_FEATURES, ...(cfg.features || {}) });
+    setLimits({ ...DEFAULT_LIMITS, ...(cfg.limits || {}) });
+    setPaymentsConfig(normalizePaymentsConfig(cfg.payments));
 
-    const unsubs: Array<() => void> = [];
+    const mergedPages: Record<string, CmsPageData> = { ...DEFAULT_CMS_PAGES };
+    if (Array.isArray(data.configPages)) {
+      data.configPages.forEach((p) => {
+        if (p && p.slug) mergedPages[p.slug] = p;
+      });
+    }
+    setPages(mergedPages);
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'branding'),
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as Partial<BrandingConfig>;
-            const rawMenuOrder = (
-              Array.isArray(data.menuOrder) && data.menuOrder.length > 0
-                ? [...data.menuOrder]
-                : [...DEFAULT_BRANDING.menuOrder]
-            ).filter((k) => k !== 'series');
-            if (!rawMenuOrder.includes('cartoons')) {
-              const moviesIdx = rawMenuOrder.indexOf('movies');
-              if (moviesIdx >= 0) {
-                rawMenuOrder.splice(moviesIdx + 1, 0, 'cartoons');
-              } else {
-                rawMenuOrder.push('cartoons');
-              }
-            }
-            const mergedLabels: Record<string, string> = {
-              ...DEFAULT_BRANDING.menuLabels,
-              ...(data.menuLabels || {}),
-            };
-            delete mergedLabels.series;
-            if (
-              !mergedLabels.movies ||
-              /^filme(\s*(&|si|și)\s*desene)?$/i.test(String(mergedLabels.movies).trim())
-            ) {
-              mergedLabels.movies = 'Filme Online';
-            }
-            if (!mergedLabels.cartoons || !String(mergedLabels.cartoons).trim()) {
-              mergedLabels.cartoons = 'Desene';
-            }
-            setBranding({
-              ...DEFAULT_BRANDING,
-              ...data,
-              menuOrder: rawMenuOrder,
-              menuLabels: mergedLabels,
-            });
-            setLogoVersion(extractTimestampMs(data.updatedAt));
-          } else {
-            setBranding(DEFAULT_BRANDING);
-          }
-          setConfigReady(true);
-        },
-        (err) => {
-          console.warn('Nu s-a putut asculta config/branding:', err.message);
-          setConfigReady(true);
-        }
-      )
-    );
+    const chList = Array.isArray(data.defaultChannels) ? [...data.defaultChannels] : [];
+    chList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    setDefaultChannels(chList);
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'contact'),
-        (snap) => {
-          setContactConfig(snap.exists() ? (snap.data() as ContactConfig) : {});
-        },
-        () => {}
-      )
-    );
+    const catList = Array.isArray(data.defaultCategories) ? [...data.defaultCategories] : [];
+    catList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    setDefaultCategories(catList);
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'texts'),
-        (snap) => {
-          if (snap.exists()) {
-            const incoming = snap.data() as Partial<TextsConfig>;
-            setTexts({
-              ...DEFAULT_TEXTS,
-              ...incoming,
-              strings: {
-                ro: { ...DEFAULT_TEXTS.strings.ro, ...(incoming.strings?.ro || {}) },
-                en: { ...DEFAULT_TEXTS.strings.en, ...(incoming.strings?.en || {}) },
-                ...(incoming.strings || {}),
-              },
-            });
-          } else {
-            setTexts(DEFAULT_TEXTS);
-          }
-        },
-        () => {}
-      )
-    );
+    setDefaultEpgSources(Array.isArray(data.defaultEpgSources) ? data.defaultEpgSources : []);
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'features'),
-        (snap) => {
-          if (snap.exists()) {
-            const incoming = snap.data() as Partial<FeaturesConfig>;
-            setFeatures({ ...DEFAULT_FEATURES, ...incoming });
-          } else {
-            setFeatures(DEFAULT_FEATURES);
-          }
-          setConfigReady(true);
-        },
-        (err) => {
-          console.warn('Nu s-a putut asculta config/features:', err.message);
-          setConfigReady(true);
-        }
-      )
-    );
+    const movList = Array.isArray(data.defaultMovies) ? [...data.defaultMovies] : [];
+    movList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    setDefaultMovies(movList);
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'donations'),
-        (snap) => {
-          setDonationsConfig(snap.exists() ? (snap.data() as DonationsConfig) : {});
-        },
-        () => {}
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'header'),
-        (snap) => {
-          setHeaderConfig(snap.exists() ? (snap.data() as HeaderConfig) : {});
-        },
-        () => {}
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'theme'),
-        (snap) => {
-          setThemeConfig(snap.exists() ? (snap.data() as ThemeConfig) : {});
-        },
-        () => {}
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'seasonal'),
-        (snap) => {
-          setSeasonalConfig(snap.exists() ? (snap.data() as SeasonalConfig) : {});
-        },
-        () => {}
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'authPublic'),
-        (snap) => {
-          if (snap.exists()) {
-            setAuthPublic({ ...DEFAULT_AUTH_PUBLIC, ...(snap.data() as Partial<AuthPublicConfig>) });
-          }
-        },
-        () => {}
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'limits'),
-        (snap) => {
-          if (snap.exists()) {
-            setLimits({ ...DEFAULT_LIMITS, ...(snap.data() as Partial<LimitsConfig>) });
-          }
-        },
-        () => {}
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'config', 'payments'),
-        (snap) => {
-          if (snap.exists()) {
-            const incoming = snap.data() as Partial<PaymentsConfig>;
-            setPaymentsConfig({
-              ...DEFAULT_PAYMENTS,
-              ...incoming,
-              methods: Array.isArray(incoming.methods) ? incoming.methods : DEFAULT_PAYMENTS.methods,
-              plans: Array.isArray(incoming.plans) ? incoming.plans : DEFAULT_PAYMENTS.plans,
-            });
-          } else {
-            setPaymentsConfig(DEFAULT_PAYMENTS);
-          }
-        },
-        () => {}
-      )
-    );
-
-    const pagesQuery = query(collection(db, 'configPages'), where('published', '==', true));
-    unsubs.push(
-      onSnapshot(
-        pagesQuery,
-        (snap) => {
-          const merged: Record<string, CmsPageData> = { ...DEFAULT_CMS_PAGES };
-          snap.forEach((docSnap) => {
-            const p = docSnap.data() as CmsPageData;
-            if (p && p.slug) merged[p.slug] = p;
-          });
-          setPages(merged);
-        },
-        () => {}
-      )
-    );
-
-    return () => {
-      unsubs.forEach((fn) => fn());
-    };
+    const serList = Array.isArray(data.defaultSeries) ? [...data.defaultSeries] : [];
+    serList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    setDefaultSeries(serList);
   }, []);
 
-  // Load enabled admin-curated channels, categories, EPG, movies, and series for all viewers
+  // Load config and public catalog through the persistent server-side cache (0 Firestore reads per visitor)
   useEffect(() => {
-    const chQ = query(collection(db, 'defaultChannels'), where('enabled', '==', true));
-    const unsubCh = onSnapshot(
-      chQ,
-      (snap) => {
-        const list: DefaultChannelData[] = [];
-        snap.forEach((d) => list.push(d.data() as DefaultChannelData));
-        list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        setDefaultChannels(list);
-      },
-      () => setDefaultChannels([])
-    );
+    let active = true;
 
-    const catQ = query(collection(db, 'defaultCategories'), where('hidden', '==', false));
-    const unsubCat = onSnapshot(
-      catQ,
-      (snap) => {
-        const list: DefaultCategoryData[] = [];
-        snap.forEach((d) => list.push(d.data() as DefaultCategoryData));
-        list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        setDefaultCategories(list);
-      },
-      () => setDefaultCategories([])
-    );
+    const unsub = subscribePublicBootstrap((envelope) => {
+      if (!active) return;
+      if (envelope.hydrated) {
+        applyBootstrapToState(envelope.data);
+      }
+      setConfigReady(true);
+    });
 
-    const epgQ = query(collection(db, 'defaultEpgSources'), where('enabled', '==', true));
-    const unsubEpg = onSnapshot(
-      epgQ,
-      (snap) => {
-        const list: DefaultEpgSourceData[] = [];
-        snap.forEach((d) => list.push(d.data() as DefaultEpgSourceData));
-        setDefaultEpgSources(list);
-      },
-      () => setDefaultEpgSources([])
-    );
-
-    const movQ = query(collection(db, 'defaultMovies'), where('enabled', '==', true));
-    const unsubMov = onSnapshot(
-      movQ,
-      (snap) => {
-        const list: DefaultMovieData[] = [];
-        snap.forEach((d) => list.push(d.data() as DefaultMovieData));
-        list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        setDefaultMovies(list);
-      },
-      () => setDefaultMovies([])
-    );
-
-    const serQ = query(collection(db, 'defaultSeries'), where('enabled', '==', true));
-    const unsubSer = onSnapshot(
-      serQ,
-      (snap) => {
-        const list: DefaultSeriesData[] = [];
-        snap.forEach((d) => list.push(d.data() as DefaultSeriesData));
-        list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        setDefaultSeries(list);
-      },
-      () => setDefaultSeries([])
-    );
+    fetchPublicBootstrap()
+      .then((envelope) => {
+        if (!active) return;
+        if (envelope.hydrated) {
+          applyBootstrapToState(envelope.data);
+        }
+        setConfigReady(true);
+      })
+      .catch(() => {
+        if (active) setConfigReady(true);
+      });
 
     return () => {
-      unsubCh();
-      unsubCat();
-      unsubEpg();
-      unsubMov();
-      unsubSer();
+      active = false;
+      unsub();
     };
-  }, []);
+  }, [applyBootstrapToState]);
+
+  const refreshPublicConfig = useCallback(async () => {
+    const envelope = await fetchPublicBootstrap(true);
+    if (envelope.hydrated) {
+      applyBootstrapToState(envelope.data);
+    }
+    setConfigReady(true);
+  }, [applyBootstrapToState]);
 
   const firestoreWinterMode = useMemo(() => {
     if (typeof features.winterMode === 'boolean') return features.winterMode;
@@ -471,6 +388,8 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       { merge: true }
     );
+    setFeatures((prev) => ({ ...prev, winterMode: enabled }));
+    triggerAdminCacheRefresh().catch(() => {});
   }, []);
 
   const savePaymentsConfig = useCallback(async (next: PaymentsConfig) => {
@@ -485,6 +404,8 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       { merge: false }
     );
+    setPaymentsConfig(normalizePaymentsConfig(next));
+    triggerAdminCacheRefresh().catch(() => {});
   }, []);
 
   const logoSrc = useMemo(() => {
@@ -502,7 +423,6 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     root.setAttribute('data-theme', activeTheme);
     root.style.setProperty('--radius-base', `${branding.borderRadiusPx || 12}px`);
 
-    // Always let CSS [data-theme="winter"] and Cinema Dark tokens govern surfaces cleanly
     root.style.removeProperty('--bg-app');
     root.style.removeProperty('--bg-panel');
     root.style.removeProperty('--bg-card');
@@ -571,6 +491,7 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       toggleQuickTheme,
       updateFirestoreWinterMode,
       savePaymentsConfig,
+      refreshPublicConfig,
       t,
       configReady,
     }),
@@ -600,6 +521,7 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       toggleQuickTheme,
       updateFirestoreWinterMode,
       savePaymentsConfig,
+      refreshPublicConfig,
       t,
       configReady,
     ]

@@ -23,6 +23,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { triggerAdminCacheRefresh } from '@/lib/publicBootstrap';
 import { useAuth } from '@/contexts/AuthContext';
 import type { PushNotificationCategory, PushNotificationItem } from '@/types/siltv';
 
@@ -212,6 +213,7 @@ export const AdminPushSection: React.FC<AdminPushSectionProps> = ({ onNotify }) 
         deliveredCount: webPushDelivered,
         createdAt: serverTimestamp(),
       });
+      triggerAdminCacheRefresh().catch(() => {});
 
       setTitle('');
       setBody('');
@@ -235,6 +237,7 @@ export const AdminPushSection: React.FC<AdminPushSectionProps> = ({ onNotify }) 
     setDeletingId(id);
     try {
       await deleteDoc(doc(db, 'pushNotifications', id));
+      triggerAdminCacheRefresh().catch(() => {});
       onNotify?.('Notificarea a fost ștearsă din istoric.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `pushNotifications/${id}`);

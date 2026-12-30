@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Check,
   ChevronDown,
@@ -17,7 +16,11 @@ import {
 } from 'lucide-react';
 import { Header } from '@/components/Header';
 import { useAuth } from '@/contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import {
+  fetchPublicBootstrap,
+  getCachedPublicBootstrap,
+  subscribePublicBootstrap,
+} from '@/lib/publicBootstrap';
 import type { TvAddonItem, TvAddonType } from '@/types/siltv';
 
 interface AddonStatEntry {
@@ -58,38 +61,54 @@ function getTypeLabel(type: TvAddonType): string {
 
 export const AddonsPage: React.FC = () => {
   const { isAdmin } = useAuth();
-  const [addons, setAddons] = useState<TvAddonItem[]>([]);
+  const [addons, setAddons] = useState<TvAddonItem[]>(() => {
+    const cached = getCachedPublicBootstrap();
+    return Array.isArray(cached?.data?.tvAddons) ? cached.data.tvAddons : [];
+  });
   const [downloadStats, setDownloadStats] = useState<Record<string, AddonStatEntry>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(() => !getCachedPublicBootstrap()?.hydrated);
   const [filter, setFilter] = useState<'all' | TvAddonType>('all');
   const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    const q = query(collection(db, 'tvAddons'), where('enabled', '==', true));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list: TvAddonItem[] = [];
-        snap.forEach((d) => list.push(d.data() as TvAddonItem));
-        list.sort((a, b) => {
-          if (a.featured !== b.featured) return a.featured ? -1 : 1;
-          return (a.order ?? 0) - (b.order ?? 0);
-        });
-        setAddons(list);
+    let active = true;
+
+    const applyAddons = (rawList: TvAddonItem[] | undefined) => {
+      if (!active || !Array.isArray(rawList)) return;
+      const list = [...rawList].sort((a, b) => {
+        if (a.featured !== b.featured) return a.featured ? -1 : 1;
+        return (a.order ?? 0) - (b.order ?? 0);
+      });
+      setAddons(list);
+      setLoading(false);
+    };
+
+    const unsub = subscribePublicBootstrap((envelope) => {
+      if (envelope.hydrated) {
+        applyAddons(envelope.data.tvAddons);
+      } else {
         setLoading(false);
-      },
-      (err) => {
-        setLoading(false);
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'tvAddons');
-        } catch {
-          // Graceful fallback
-        }
       }
-    );
-    return () => unsub();
+    });
+
+    fetchPublicBootstrap()
+      .then((envelope) => {
+        if (envelope.hydrated) {
+          applyAddons(envelope.data.tvAddons);
+        } else {
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {

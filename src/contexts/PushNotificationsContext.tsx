@@ -1,7 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  fetchNotificationsOnly,
+  fetchPublicBootstrap,
+  getCachedPublicBootstrap,
+  subscribePublicBootstrap,
+} from '@/lib/publicBootstrap';
 import type { PushNotificationItem } from '@/types/siltv';
 
 const PUSH_LAST_SEEN_KEY = 'siltv_push_last_seen_v1';
@@ -141,53 +145,67 @@ export const PushNotificationsProvider: React.FC<{ children: React.ReactNode }> 
       });
   }, []);
 
-  // Subscribe live to published Firestore pushNotifications
+  // Load published pushNotifications from server-side bootstrap cache (0 Firestore reads per visitor)
   useEffect(() => {
-    const q = query(collection(db, 'pushNotifications'), where('published', '==', true));
+    let active = true;
 
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list: PushNotificationItem[] = [];
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as PushNotificationItem;
-          if (data && data.id && data.title) {
-            list.push(data);
-          }
-        });
-        list.sort(
+    const applyNotifications = (rawList: PushNotificationItem[] | undefined) => {
+      if (!active || !Array.isArray(rawList)) return;
+      const list = rawList
+        .filter((data) => data && data.id && data.title)
+        .sort(
           (a, b) => getNotifTimestampMs(b.createdAt) - getNotifTimestampMs(a.createdAt)
         );
 
-        if (!hydratedRef.current) {
-          hydratedRef.current = true;
-          list.forEach((n) => seenIdsRef.current.add(n.id));
-        } else {
-          const newlyArrived = list.find((n) => !seenIdsRef.current.has(n.id));
-          list.forEach((n) => seenIdsRef.current.add(n.id));
-          if (newlyArrived) {
-            setLiveToast(newlyArrived);
-            if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-            toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 9000);
-            if (isSubscribed || permission === 'granted') {
-              showNativeBrowserAlert(newlyArrived.title, newlyArrived.body, newlyArrived.url);
-            }
+      if (!hydratedRef.current) {
+        hydratedRef.current = true;
+        list.forEach((n) => seenIdsRef.current.add(n.id));
+      } else {
+        const newlyArrived = list.find((n) => !seenIdsRef.current.has(n.id));
+        list.forEach((n) => seenIdsRef.current.add(n.id));
+        if (newlyArrived) {
+          setLiveToast(newlyArrived);
+          if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 9000);
+          if (isSubscribed || permission === 'granted') {
+            showNativeBrowserAlert(newlyArrived.title, newlyArrived.body, newlyArrived.url);
           }
         }
-
-        setNotifications(list.slice(0, 40));
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'pushNotifications');
-        } catch {
-          // Non-fatal
-        }
       }
-    );
+
+      setNotifications(list.slice(0, 40));
+    };
+
+    const cached = getCachedPublicBootstrap();
+    if (cached?.hydrated && Array.isArray(cached.data.pushNotifications)) {
+      applyNotifications(cached.data.pushNotifications);
+    }
+
+    const unsub = subscribePublicBootstrap((envelope) => {
+      if (envelope.hydrated && Array.isArray(envelope.data.pushNotifications)) {
+        applyNotifications(envelope.data.pushNotifications);
+      }
+    });
+
+    fetchPublicBootstrap()
+      .then((envelope) => {
+        if (envelope.hydrated && Array.isArray(envelope.data.pushNotifications)) {
+          applyNotifications(envelope.data.pushNotifications);
+        }
+      })
+      .catch(() => {});
+
+    // Visibility-aware 5-minute lightweight poll (reads server RAM = 0 Firestore reads)
+    const pollInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchNotificationsOnly().catch(() => {});
+      }
+    }, 5 * 60 * 1000);
 
     return () => {
+      active = false;
       unsub();
+      window.clearInterval(pollInterval);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, [isSubscribed, permission, showNativeBrowserAlert]);

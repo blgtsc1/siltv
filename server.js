@@ -20,6 +20,7 @@ import nodemailer from 'nodemailer';
 import * as webpush from 'web-push';
 import admin from 'firebase-admin';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import { createPublicCache } from './server/publicCache.js';
 import { applySecurityHeaders, isValidAdminSecret as checkAdminSecretHeader } from './server/security.js';
 import { createSeoManager } from './server/seo.js';
 
@@ -1016,44 +1017,29 @@ async function verifyFirebaseIdToken(token) {
   return decoded;
 }
 
-// --- Config Cache (60s TTL with non-blocking stale-while-revalidate for fast proxy streaming) ---
-let cachedConfig = { limits: {}, features: {}, authPublic: {}, fetchedAt: 0 };
-let configRefreshPromise = null;
-async function refreshServerConfigs(bearerToken) {
-  if (configRefreshPromise) return configRefreshPromise;
-  configRefreshPromise = (async () => {
-    try {
-      const [limits, features, authPublic] = await Promise.all([
-        fsGetDoc('config/limits', bearerToken),
-        fsGetDoc('config/features', bearerToken),
-        fsGetDoc('config/authPublic', bearerToken),
-      ]);
-      cachedConfig = {
-        limits: limits || cachedConfig.limits || {},
-        features: features || cachedConfig.features || {},
-        authPublic: authPublic || cachedConfig.authPublic || {},
-        fetchedAt: Date.now(),
-      };
-    } catch {
-      // Keep last known config
-    } finally {
-      configRefreshPromise = null;
-    }
-    return cachedConfig;
-  })();
-  return configRefreshPromise;
-}
+// --- Persistent Public Bootstrap Cache (RAM + data/public-bootstrap-cache.json) ---
+const publicCache = createPublicCache({
+  dataDir: path.resolve(__dirname, 'data'),
+  firebaseProjectId: FIREBASE_PROJECT_ID,
+  hasServiceAccount,
+  adminDb,
+  firestoreRestBase,
+  fromFirestoreDoc,
+});
 
-async function getServerConfigs(bearerToken) {
-  const now = Date.now();
-  if (cachedConfig.fetchedAt > 0) {
-    if (now - cachedConfig.fetchedAt >= 60_000) {
-      // Refresh in background without blocking active video segment requests
-      refreshServerConfigs(bearerToken).catch(() => {});
-    }
-    return cachedConfig;
+async function getServerConfigs(_bearerToken) {
+  try {
+    const snap = await publicCache.getSnapshot();
+    const cfg = snap?.data?.config || {};
+    return {
+      limits: cfg.limits || {},
+      features: cfg.features || {},
+      authPublic: cfg.authPublic || {},
+      fetchedAt: snap?.fetchedAt || 0,
+    };
+  } catch {
+    return { limits: {}, features: {}, authPublic: {}, fetchedAt: 0 };
   }
-  return refreshServerConfigs(bearerToken);
 }
 
 // --- Auth & RBAC Middlewares ---
@@ -3316,6 +3302,9 @@ app.post('/api/admin/sync-from-zonafilme', requireAuth, requireAdmin, async (req
   }
 
   const ok = results.length > 0;
+  if (ok) {
+    publicCache.invalidateAndRefresh({ bearerToken }).catch(() => {});
+  }
   return res.status(ok ? 200 : 400).json({
     ok,
     created,
@@ -3466,6 +3455,9 @@ app.post('/api/admin/dedupe-movies', requireAuth, requireAdmin, async (req, res)
     }
 
     if (subMapDirty) writeSubMap(subMap);
+    if (removed > 0 || merged > 0) {
+      publicCache.invalidateAndRefresh({ bearerToken }).catch(() => {});
+    }
 
     return res.status(200).json({
       ok: true,
@@ -5210,7 +5202,7 @@ app.post('/api/admin/config/save', requireAuth, requireAdmin, async (req, res) =
       false
     );
 
-    cachedConfig.fetchedAt = 0; // Invalidate server config cache immediately
+    publicCache.invalidateAndRefresh({ bearerToken: req.idToken }).catch(() => {}); // Invalidate server public cache immediately
     await writeAuditLog(req, `config.save.${section}`, `config/${section}`, previous, data);
     res.json({ ok: true, versionId });
   } catch (err) {
@@ -5238,7 +5230,7 @@ app.post('/api/admin/config/rollback', requireAuth, requireAdmin, async (req, re
       req.idToken,
       false
     );
-    cachedConfig.fetchedAt = 0;
+    publicCache.invalidateAndRefresh({ bearerToken: req.idToken }).catch(() => {});
     await writeAuditLog(req, `config.rollback.${ver.section}`, versionId, current, ver.data);
     res.json({ ok: true, section: ver.section, data: ver.data });
   } catch (err) {
@@ -5611,7 +5603,8 @@ app.post('/api/admin/alerts/send', requireAuth, requireAdmin, async (req, res) =
 app.post('/api/payments/create-checkout', requireAuth, async (req, res) => {
   try {
     const { methodId, planId } = req.body || {};
-    const paymentsDoc = (await fsGetDoc('config/payments', req.idToken)) || {};
+    const snap = await publicCache.getSnapshot();
+    const paymentsDoc = snap?.data?.config?.payments || (await fsGetDoc('config/payments', req.idToken)) || {};
     const methods = Array.isArray(paymentsDoc.methods) ? paymentsDoc.methods : [];
     const plans = Array.isArray(paymentsDoc.plans) ? paymentsDoc.plans : [];
 
@@ -5749,8 +5742,86 @@ const seoManager = createSeoManager({
   firestoreRestBase,
   fromFirestoreDoc,
   fsGetDoc,
+  publicCache,
 });
 seoManager.registerSeoRoutes(app);
+
+// --- Public Bootstrap Cache Endpoints (0 Firestore reads per visitor) ---
+const ALLOWED_BOOTSTRAP_SECTIONS = new Set(['all', 'config', 'reviews', 'addons', 'notifications']);
+
+app.get('/api/public/bootstrap', async (req, res) => {
+  try {
+    const clientIp = extractClientIp(req);
+    if (!checkRateLimit(analyticsRateMap, `pub_boot:${clientIp}`, 180, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Prea multe cereri. Încearcă din nou într-un minut.' });
+    }
+    const rawSection = String(req.query.section || 'all').trim().toLowerCase();
+    const section = ALLOWED_BOOTSTRAP_SECTIONS.has(rawSection) ? rawSection : 'all';
+    const snap = await publicCache.getSnapshot();
+    const etag = `W/"${snap.version}-${section}"`;
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    return res.status(200).json({
+      ok: true,
+      version: snap.version,
+      fetchedAt: snap.fetchedAt,
+      hydrated: Boolean(snap.hydrated),
+      degraded: Boolean(snap.degraded),
+      source: snap.source || 'memory',
+      data: publicCache.getSectionPayload(snap, section),
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Eroare la încărcarea datelor publice.' });
+  }
+});
+
+app.post('/api/public/reviews/refresh', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user?.uid || extractClientIp(req);
+    if (!checkRateLimit(analyticsRateMap, `rev_ref:${uid}`, 20, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Prea multe actualizări de recenzii.' });
+    }
+    const result = await publicCache.refreshReviewsOnly({ bearerToken: req.idToken });
+    return res.status(200).json({
+      ok: true,
+      refreshed: Boolean(result.refreshed),
+      mediaReviews: result.mediaReviews || [],
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Eroare la actualizarea recenziilor.' });
+  }
+});
+
+app.post('/api/admin/cache/refresh', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const result = await publicCache.refreshNow({ force: true, bearerToken: req.idToken });
+    const d = result.snapshot?.data || {};
+    return res.status(200).json({
+      ok: Boolean(result.refreshed),
+      version: result.snapshot?.version || '0',
+      fetchedAt: result.snapshot?.fetchedAt || 0,
+      hydrated: Boolean(result.snapshot?.hydrated),
+      counts: {
+        config: d.config ? Object.keys(d.config).length : 0,
+        pages: Array.isArray(d.configPages) ? d.configPages.length : 0,
+        channels: Array.isArray(d.defaultChannels) ? d.defaultChannels.length : 0,
+        categories: Array.isArray(d.defaultCategories) ? d.defaultCategories.length : 0,
+        epgSources: Array.isArray(d.defaultEpgSources) ? d.defaultEpgSources.length : 0,
+        movies: Array.isArray(d.defaultMovies) ? d.defaultMovies.length : 0,
+        series: Array.isArray(d.defaultSeries) ? d.defaultSeries.length : 0,
+        addons: Array.isArray(d.tvAddons) ? d.tvAddons.length : 0,
+        reviews: Array.isArray(d.mediaReviews) ? d.mediaReviews.length : 0,
+        notifications: Array.isArray(d.pushNotifications) ? d.pushNotifications.length : 0,
+      },
+      ...(result.error ? { error: String(result.error?.message || result.error) } : {}),
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Eroare la reîmprospătarea cache-ului.' });
+  }
+});
 
 // --- Addon TV File Storage & Download Statistics (.wgt, .apk, .zip, .json, etc.) ---
 const ADDON_DATA_DIR = path.resolve(__dirname, 'data');
@@ -6413,6 +6484,8 @@ app.post('/api/admin/push/send', requireAuth, requireAdmin, async (req, res) => 
     if (removed > 0) {
       savePushSubscriptions();
     }
+
+    publicCache.invalidateAndRefresh({ bearerToken: req.idToken }).catch(() => {});
 
     return res.json({
       ok: true,

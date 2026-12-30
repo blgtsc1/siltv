@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { Header } from '@/components/Header';
 import { useAppConfig } from '@/contexts/AppConfigContext';
+import { fetchPublicBootstrap } from '@/lib/publicBootstrap';
 import { useAuth } from '@/contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { analyzeDefaultChannels, CANONICAL_CHANNEL_GENRES } from '@/lib/channelCatalog';
@@ -502,6 +503,7 @@ export const AdminPanelPage: React.FC = () => {
         await saveConfigSection('limits', limitsDraft, 'Actualizare limite și proxy');
       }
       setDirty(false);
+      fetchPublicBootstrap(true).catch(() => {});
       setToast('Modificările au fost salvate și aplicate live.');
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'Eroare la salvare.');
@@ -539,6 +541,7 @@ export const AdminPanelPage: React.FC = () => {
     if (res.ok) {
       setDirty(false);
       setHistoryOpen(false);
+      fetchPublicBootstrap(true).catch(() => {});
       setToast('S-a revenit la versiunea anterioară.');
     }
   };

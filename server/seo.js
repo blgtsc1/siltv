@@ -136,6 +136,7 @@ export function createSeoManager({
   firestoreRestBase,
   fromFirestoreDoc,
   fsGetDoc,
+  publicCache,
 }) {
   let seoCatalogCache = {
     fetchedAt: 0,
@@ -225,6 +226,22 @@ export function createSeoManager({
   }
 
   async function getPublicSeoCatalog() {
+    if (publicCache && typeof publicCache.getSnapshot === 'function') {
+      try {
+        const snap = await publicCache.getSnapshot();
+        return {
+          fetchedAt: snap.fetchedAt || 0,
+          hydrated: Boolean(snap.hydrated),
+          movies: Array.isArray(snap.data?.defaultMovies) ? snap.data.defaultMovies : [],
+          series: Array.isArray(snap.data?.defaultSeries) ? snap.data.defaultSeries : [],
+          addons: Array.isArray(snap.data?.tvAddons) ? snap.data.tvAddons : [],
+          categories: Array.isArray(snap.data?.defaultCategories) ? snap.data.defaultCategories : [],
+          pages: Array.isArray(snap.data?.configPages) ? snap.data.configPages : [],
+        };
+      } catch {
+        return seoCatalogCache;
+      }
+    }
     const now = Date.now();
     if (seoCatalogCache.fetchedAt > 0 && now - seoCatalogCache.fetchedAt < SEO_CATALOG_CACHE_TTL_MS) {
       return seoCatalogCache;
@@ -289,7 +306,7 @@ export function createSeoManager({
       if (SAFE_DOC_ID_REGEX.test(cleanId)) {
         const catalog = await getPublicSeoCatalog();
         let movie = catalog.movies.find((m) => m.id === cleanId) || null;
-        if (!movie && fsGetDoc) {
+        if (!movie && !catalog.hydrated && fsGetDoc) {
           const fetched = await fsGetDoc(`defaultMovies/${cleanId}`, null).catch(() => null);
           if (fetched && fetched.enabled !== false) movie = { id: cleanId, ...fetched };
         }
@@ -354,7 +371,7 @@ export function createSeoManager({
       if (SAFE_DOC_ID_REGEX.test(cleanId)) {
         const catalog = await getPublicSeoCatalog();
         let seriesItem = catalog.series.find((s) => s.id === cleanId) || null;
-        if (!seriesItem && fsGetDoc) {
+        if (!seriesItem && !catalog.hydrated && fsGetDoc) {
           const fetched = await fsGetDoc(`defaultSeries/${cleanId}`, null).catch(() => null);
           if (fetched && fetched.enabled !== false) seriesItem = { id: cleanId, ...fetched };
         }

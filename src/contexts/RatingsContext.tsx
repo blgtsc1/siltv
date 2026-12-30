@@ -1,17 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  collection,
   deleteDoc,
   doc,
-  onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  fetchPublicBootstrap,
+  getCachedPublicBootstrap,
+  subscribePublicBootstrap,
+  triggerReviewsCacheRefresh,
+} from '@/lib/publicBootstrap';
 import type { MediaRatingSummary, MediaReviewItem } from '@/types/siltv';
 
 function stableHash36(input: string): string {
@@ -93,44 +95,56 @@ const RatingsContext = createContext<RatingsContextValue | undefined>(undefined)
 
 export const RatingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { firebaseUser, account } = useAuth();
-  const [allReviews, setAllReviews] = useState<MediaReviewItem[]>([]);
-  const [reviewsLoading, setReviewsLoading] = useState(true);
+  const [allReviews, setAllReviews] = useState<MediaReviewItem[]>(() => {
+    const cached = getCachedPublicBootstrap();
+    return Array.isArray(cached?.data?.mediaReviews) ? cached.data.mediaReviews : [];
+  });
+  const [reviewsLoading, setReviewsLoading] = useState<boolean>(
+    () => !getCachedPublicBootstrap()?.hydrated
+  );
 
   useEffect(() => {
-    const q = query(
-      collection(db, 'mediaReviews'),
-      where('mediaType', 'in', ['movie', 'series'])
-    );
+    let active = true;
 
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list: MediaReviewItem[] = [];
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as MediaReviewItem;
-          if (data && data.id && data.mediaKey && typeof data.rating === 'number') {
-            list.push(data);
-          }
-        });
-        list.sort(
+    const applyReviews = (rawList: MediaReviewItem[] | undefined) => {
+      if (!active || !Array.isArray(rawList)) return;
+      const list = rawList
+        .filter((data) => data && data.id && data.mediaKey && typeof data.rating === 'number')
+        .sort(
           (a, b) =>
             getReviewTimestampMs(b.updatedAt || b.createdAt) -
             getReviewTimestampMs(a.updatedAt || a.createdAt)
         );
-        setAllReviews(list);
-        setReviewsLoading(false);
-      },
-      (err) => {
-        setReviewsLoading(false);
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'mediaReviews');
-        } catch {
-          // Non-fatal: keep UI responsive even if Firestore rejects
-        }
-      }
-    );
+      setAllReviews(list);
+      setReviewsLoading(false);
+    };
 
-    return () => unsub();
+    const unsub = subscribePublicBootstrap((envelope) => {
+      if (!active) return;
+      if (envelope.hydrated || envelope.data.mediaReviews.length > 0) {
+        applyReviews(envelope.data.mediaReviews);
+      } else {
+        setReviewsLoading(false);
+      }
+    });
+
+    fetchPublicBootstrap()
+      .then((envelope) => {
+        if (!active) return;
+        if (envelope.hydrated || envelope.data.mediaReviews.length > 0) {
+          applyReviews(envelope.data.mediaReviews);
+        } else {
+          setReviewsLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) setReviewsLoading(false);
+      });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const { byMediaKey, summaryByMediaKey } = useMemo(() => {
@@ -214,6 +228,7 @@ export const RatingsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const existingReview = allReviews.find((r) => r.id === reviewId);
       const ref = doc(db, 'mediaReviews', reviewId);
 
+      const nowMs = Date.now();
       try {
         if (existingReview) {
           await updateDoc(ref, {
@@ -238,6 +253,25 @@ export const RatingsProvider: React.FC<{ children: React.ReactNode }> = ({ child
             updatedAt: serverTimestamp(),
           });
         }
+
+        const optimistic: MediaReviewItem = {
+          id: reviewId,
+          mediaKey,
+          mediaType: input.mediaType,
+          itemId: safeItemId,
+          itemTitle: safeTitle,
+          uid: firebaseUser.uid,
+          authorName,
+          rating: cleanRating,
+          comment: safeComment,
+          createdAt: existingReview?.createdAt || nowMs,
+          updatedAt: nowMs,
+        };
+        setAllReviews((prev) => {
+          const filtered = prev.filter((r) => r.id !== reviewId);
+          return [optimistic, ...filtered];
+        });
+        triggerReviewsCacheRefresh().catch(() => {});
       } catch (err) {
         handleFirestoreError(
           err,
@@ -254,6 +288,8 @@ export const RatingsProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!reviewId) return;
     try {
       await deleteDoc(doc(db, 'mediaReviews', reviewId));
+      setAllReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      triggerReviewsCacheRefresh().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `mediaReviews/${reviewId}`);
       throw err;

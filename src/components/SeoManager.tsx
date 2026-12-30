@@ -1,11 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
-import { doc, getDoc } from 'firebase/firestore';
 import { useAppConfig } from '@/contexts/AppConfigContext';
 import { useMedia } from '@/contexts/MediaContext';
 import { isDigiSportChannel, sortDigiSportChannels } from '@/lib/channelCatalog';
 import { formatClockRange, parseChannelDisplay } from '@/lib/channelDisplay';
-import { db } from '@/lib/firebase';
 import type {
   ChannelItem,
   DefaultMovieData,
@@ -168,8 +166,6 @@ const ROUTE_SEO: Array<{ match: (path: string) => boolean; meta: RouteSeoMeta }>
     },
   },
 ];
-
-const FIRESTORE_SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const SILTV_SAME_AS = [
   'https://github.com/blgtsc1/siltv',
@@ -710,59 +706,8 @@ export const SeoManager: React.FC = () => {
     return { movie: null, series: null };
   }, [detailRoute, movies, series, defaultMovies, defaultSeries]);
 
-  const [fetchedDetail, setFetchedDetail] = useState<{
-    key: string;
-    movie: MovieItem | null;
-    series: SeriesItem | null;
-  } | null>(null);
-
-  // Direct Firestore document lookup fallback when landing straight on /movies/:id or /series/:id
-  const detailKey = detailRoute ? `${detailRoute.kind}:${detailRoute.decodedId}` : '';
-  const hasContextMatch = Boolean(resolvedFromContext.movie || resolvedFromContext.series);
-
-  useEffect(() => {
-    if (!detailRoute || hasContextMatch) return;
-    const rawId =
-      detailRoute.kind === 'movie'
-        ? detailRoute.decodedId.replace(/^defm_/, '')
-        : detailRoute.decodedId.replace(/^defs_/, '');
-    if (!FIRESTORE_SAFE_ID_REGEX.test(rawId)) return;
-
-    let cancelled = false;
-    const colName = detailRoute.kind === 'movie' ? 'defaultMovies' : 'defaultSeries';
-
-    getDoc(doc(db, colName, rawId))
-      .then((snap) => {
-        if (cancelled || !snap.exists()) return;
-        if (detailRoute.kind === 'movie') {
-          setFetchedDetail({
-            key: detailKey,
-            movie: defaultMovieToMovieItem(snap.data() as DefaultMovieData),
-            series: null,
-          });
-        } else {
-          setFetchedDetail({
-            key: detailKey,
-            movie: null,
-            series: defaultSeriesToSeriesItem(snap.data() as DefaultSeriesData),
-          });
-        }
-      })
-      .catch(() => {
-        // Non-blocking fallback
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [detailKey, detailRoute, hasContextMatch]);
-
-  const activeMovie =
-    resolvedFromContext.movie ||
-    (fetchedDetail?.key === detailKey ? fetchedDetail.movie : null);
-  const activeSeries =
-    resolvedFromContext.series ||
-    (fetchedDetail?.key === detailKey ? fetchedDetail.series : null);
+  const activeMovie = resolvedFromContext.movie;
+  const activeSeries = resolvedFromContext.series;
 
   useEffect(() => {
     const matched =

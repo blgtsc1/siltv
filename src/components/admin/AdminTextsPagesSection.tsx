@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { db } from '@/lib/firebase';
+import { triggerAdminCacheRefresh } from '@/lib/publicBootstrap';
 import { useAuth } from '@/contexts/AuthContext';
 import { DEFAULT_CMS_PAGES, DEFAULT_TEXTS_EN, DEFAULT_TEXTS_RO } from '@/lib/defaults';
 import type { CmsPageData, FeaturesConfig, TextsConfig } from '@/types/siltv';
@@ -68,6 +69,7 @@ export const AdminTextsPagesSection: React.FC<Props> = ({
       updatedBy: firebaseUser?.uid || 'admin',
       updatedAt: serverTimestamp(),
     });
+    triggerAdminCacheRefresh().catch(() => {});
     setPageStatus(`Pagina /${cleanSlug} a fost salvată.`);
   };
 
@@ -77,6 +79,7 @@ export const AdminTextsPagesSection: React.FC<Props> = ({
       return;
     }
     await deleteDoc(doc(db, 'configPages', slug));
+    triggerAdminCacheRefresh().catch(() => {});
     setEditingPage(DEFAULT_CMS_PAGES.terms);
     setPageStatus(`Pagina /${slug} a fost ștearsă.`);
   };
